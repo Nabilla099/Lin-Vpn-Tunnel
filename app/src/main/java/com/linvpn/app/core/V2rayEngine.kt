@@ -29,40 +29,30 @@ class V2rayEngine(
             launchXray(bin, null)
             return
         }
-        // V2Ray + SlowDNS: coba tiap tipe DNS sampai terowongan benar-benar membawa lalu lintas.
-        val cands = SlowDnsClient.candidates(profile)
-        var last: Exception? = null
-        for ((i, cand) in cands.withIndex()) {
-            if (stopped) throw IOException("Dibatalkan")
+        // V2Ray + SlowDNS: coba tiap resolver/tipe DNS sampai terowongan benar-benar membawa lalu lintas.
+        SlowDnsRunner.run(ctx, profile, { stopped }, { dns = it }) { c, sec ->
             try {
-                attempt(bin, cand, if (cands.size > 1) 20_000 else 40_000)
-                return
+                attempt(bin, c, sec * 1000)
             } catch (e: Exception) {
-                last = e
                 teardownAttempt()
-                if (stopped) throw IOException("Dibatalkan")
-                if (i < cands.size - 1) LogBus.add("Tipe ${cand.label} belum berhasil; mencoba tipe berikutnya")
+                throw e
             }
         }
-        throw IOException(last?.message ?: "Terowongan SlowDNS gagal")
     }
 
-    private fun attempt(bin: File, cand: SlowDnsClient.Candidate, probeMs: Int) {
-        val port = Net.freePort()
-        val c = SlowDnsClient(ctx, profile, cand, port)
-        dns = c
-        c.start()
+    private fun attempt(bin: File, c: SlowDnsClient, probeMs: Int) {
         if (stopped) throw IOException("Dibatalkan")
-        launchXray(bin, "127.0.0.1" to port)
-        LogBus.add("Menguji terowongan SlowDNS (${cand.label})…")
+        launchXray(bin, "127.0.0.1" to c.port)
+        LogBus.add("Menguji terowongan SlowDNS…")
         var ok = false
         val deadline = System.currentTimeMillis() + probeMs
         while (!stopped && !ok && System.currentTimeMillis() < deadline && proc?.isAlive() == true) {
-            ok = NetInfo.probeThroughSocks(socksPort, "connectivitycheck.gstatic.com", "/generate_204", 8_000)
+            // Satu permintaan lewat VMess+WS (+TLS) di atas MTU kecil bisa >8 dtk; beri waktu per percobaan.
+            ok = NetInfo.probeThroughSocks(socksPort, "connectivitycheck.gstatic.com", "/generate_204", 20_000)
             if (!ok) Thread.sleep(500)
         }
         if (!ok) throw IOException("Terowongan SlowDNS tidak merespons (jabat tangan belum selesai). Periksa NS, public key, dan tipe SlowDNS")
-        LogBus.add("Terowongan SlowDNS aktif (${cand.label})")
+        LogBus.add("Terowongan SlowDNS aktif")
     }
 
     private fun teardownAttempt() {
@@ -89,7 +79,7 @@ class V2rayEngine(
             "GOMAXPROCS" to "2",
             "GODEBUG" to "madvdontneed=1"
         )
-        val np = NativeProcess("xray", listOf(bin.absolutePath, "run", "-c", f.absolutePath), env)
+        val np = NativeProcess("xray", listOf(bin.absolutePath, "run", "-c", f.absolutePath), env) { !it.contains("unsupported flags DT_FLAGS_1") }
         proc = np
         np.start()
         if (!Net.waitPort(socksPort, 15000) { np.isAlive() }) {

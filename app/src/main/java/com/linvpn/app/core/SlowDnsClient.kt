@@ -24,7 +24,8 @@ class SlowDnsClient(
     private val ctx: Context,
     private val p: Profile,
     private val cand: Candidate,
-    val port: Int
+    val port: Int,
+    private val resolver: String? = null
 ) {
     enum class Bin(val lib: String) { DNSTT("libdnstt.so"), VAYDNS("libvaydns.so") }
 
@@ -38,6 +39,40 @@ class SlowDnsClient(
     }
 
     private var proc: NativeProcess? = null
+
+    /** Berapa kali jabat tangan Noise ke server habis waktu (resolver tidak meneruskan jawaban). */
+    @Volatile var handshakeFails = 0
+        private set
+
+    private val forgedRe = Regex("total=(\\d+), SERVFAIL=(\\d+), NXDOMAIN=(\\d+), other=(\\d+)")
+
+    private fun onLine(line: String): Boolean {
+        // Peringatan linker Android lama tidak berbahaya; jangan menuhi log.
+        if (line.contains("unsupported flags DT_FLAGS_1")) return false
+        if (line.contains("noise handshake") && line.contains("timeout")) {
+            handshakeFails++
+            LogBus.add("Jabat tangan SlowDNS lambat: resolver belum meneruskan jawaban server (dicoba ulang otomatis)")
+        }
+        if (line.contains("forged DNS responses")) {
+            val m = forgedRe.find(line)
+            if (m == null) {
+                LogBus.add("Resolver mengirim jawaban palsu (server SlowDNS mungkin tidak terjangkau lewat resolver ini).")
+            } else {
+                val (tot, sf, nx) = m.destructured
+                val total = tot.toInt(); val servfail = sf.toInt(); val nxd = nx.toInt()
+                val msg = when {
+                    servfail > 0 && servfail >= nxd ->
+                        "Resolver membalas SERVFAIL ($servfail dari $total kueri): resolver gagal menghubungi server NS. " +
+                            "Periksa delegasi NS, UDP 53 di VPS, atau coba resolver lain."
+                    nxd > 0 ->
+                        "Resolver membalas NXDOMAIN ($nxd dari $total kueri): domain NS belum terdelegasi ke server SlowDNS, atau jawaban dipalsukan operator."
+                    else -> "Resolver mengirim $total jawaban palsu."
+                }
+                LogBus.add(msg + if (handshakeFails == 0) "" else " Terowongan bisa tetap berjalan tapi lambat.")
+            }
+        }
+        return true
+    }
 
     fun start() {
         validate(p)
@@ -75,12 +110,7 @@ class SlowDnsClient(
         LogBus.add("SlowDNS ${cand.label} · ${p.dnsTransport.name} → $target · NS $ns")
 
         val env = mapOf("GOMEMLIMIT" to "48MiB", "GOGC" to "40", "GOMAXPROCS" to "2", "GODEBUG" to "madvdontneed=1")
-        val np = NativeProcess("slowdns", args, env) { line ->
-            if (line.contains("forged DNS responses")) {
-                LogBus.add("Resolver hanya membalas NXDOMAIN (jawaban palsu, atau server SlowDNS tidak terjangkau lewat resolver ini).")
-            }
-            true
-        }
+        val np = NativeProcess("slowdns", args, env) { line -> onLine(line) }
         proc = np
         np.start()
         if (!Net.waitPort(port, 15000) { np.isAlive() }) {
@@ -109,7 +139,7 @@ class SlowDnsClient(
             q.write(0); q.write(byteArrayOf(0, 16, 0, 1))
             val data = q.toByteArray()
             DatagramSocket().use { sock ->
-                sock.soTimeout = 3000
+                sock.soTimeout = 5000
                 val t0 = System.currentTimeMillis()
                 sock.send(DatagramPacket(data, data.size, addr, port))
                 val buf = ByteArray(2048)
@@ -120,7 +150,7 @@ class SlowDnsClient(
                     val an = ((buf[6].toInt() and 255) shl 8) or (buf[7].toInt() and 255)
                     LogBus.add("Uji DNS ${addr.hostAddress}:$port: balasan ${pk.length} byte, RCODE=$rcode, jawaban=$an, ${System.currentTimeMillis() - t0} ms")
                 } catch (e: java.net.SocketTimeoutException) {
-                    LogBus.add("Uji DNS ${addr.hostAddress}:$port: TIDAK ADA balasan (UDP 53 ke server ini diblokir atau alamat salah)")
+                    LogBus.add("Uji DNS ${addr.hostAddress}:$port: tidak ada balasan dalam 5 dtk (bisa sekadar lambat, terowongan tetap dicoba)")
                 }
             }
         } catch (e: Throwable) {
@@ -136,7 +166,8 @@ class SlowDnsClient(
     }
 
     private fun transport(): Pair<String, String> {
-        var s = p.dnsServer.trim()
+        var s = resolver?.trim().orEmpty().ifEmpty { p.dnsServer.trim() }
+        if (resolver != null && resolver.isNotBlank()) LogBus.add("Resolver: ${resolver.trim()}")
         if (s.isEmpty() && p.dnsTransport == DnsTransport.UDP) {
             val sys = systemDns(ctx)
             if (sys.isEmpty()) throw IOException("DNS jaringan tidak ditemukan; isi Resolver DNS secara manual")
@@ -180,6 +211,20 @@ class SlowDnsClient(
             out.toList()
         } catch (_: Throwable) {
             emptyList()
+        }
+
+        /**
+         * Daftar resolver yang dicoba berurutan. Bila pengguna mengisi resolver sendiri (atau memakai DoH/DoT)
+         * hanya itu yang dipakai (null = ikuti profil). Jika kosong: DNS jaringan dulu, lalu satu DNS publik
+         * sebagai cadangan (resolver operator sering SERVFAIL).
+         */
+        fun resolvers(ctx: Context, p: Profile): List<String?> {
+            if (p.dnsTransport != DnsTransport.UDP || p.dnsServer.isNotBlank()) return listOf(null)
+            val sys = systemDns(ctx)
+            val out = LinkedHashSet<String>()
+            sys.firstOrNull()?.let { out += it }
+            out += if (sys.firstOrNull() == "8.8.8.8") "1.1.1.1" else "8.8.8.8"
+            return out.toList()
         }
 
         fun validate(p: Profile) {

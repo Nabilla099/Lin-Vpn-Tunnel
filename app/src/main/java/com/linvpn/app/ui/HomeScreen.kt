@@ -1,5 +1,19 @@
 package com.linvpn.app.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -179,49 +193,135 @@ private fun ConnectArea(
     }
 }
 
+private val ConnectedGreen = Color(0xFF22C55E)
+
 @Composable
 private fun PowerButton(status: Status, onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     val connected = status == Status.CONNECTED
     val working = status == Status.CONNECTING || status == Status.RECONNECTING || status == Status.DISCONNECTING
-    val bg = if (connected) cs.primary else cs.surfaceContainerHigh
-    val fg = if (connected) cs.onPrimary else cs.primary
-    val spin = rememberInfiniteTransition(label = "spin")
-    val angle by spin.animateFloat(
-        initialValue = 0f, targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(1100, easing = LinearEasing), RepeatMode.Restart),
-        label = "angle"
+
+    val accent by animateColorAsState(
+        when {
+            connected -> ConnectedGreen
+            working -> cs.primary
+            else -> cs.outline
+        },
+        tween(450), label = "accent"
     )
-    val pulse by spin.animateFloat(
-        initialValue = 0.15f, targetValue = 0.45f,
-        animationSpec = infiniteRepeatable(tween(1600), RepeatMode.Reverse),
-        label = "pulse"
+    val iconColor by animateColorAsState(
+        when {
+            connected -> Color.White
+            working -> cs.primary
+            else -> cs.onSurfaceVariant
+        },
+        tween(450), label = "icon"
     )
-    Box(Modifier.size(200.dp), contentAlignment = Alignment.Center) {
+
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        if (pressed) 0.93f else 1f,
+        spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "scale"
+    )
+    val glow by animateFloatAsState(if (connected) 0.55f else if (working) 0.25f else 0f, tween(600), label = "glow")
+
+    val t = rememberInfiniteTransition(label = "fx")
+    val angle by t.animateFloat(
+        0f, 360f, infiniteRepeatable(tween(1200, easing = LinearEasing), RepeatMode.Restart), label = "angle"
+    )
+    val wave by t.animateFloat(
+        0f, 1f, infiniteRepeatable(tween(2600, easing = LinearEasing), RepeatMode.Restart), label = "wave"
+    )
+
+    val bodyBrush = if (connected) {
+        Brush.verticalGradient(listOf(ConnectedGreen.copy(alpha = 0.95f), Color(0xFF15803D)))
+    } else {
+        Brush.verticalGradient(listOf(cs.surfaceContainerHighest, cs.surfaceContainerLow))
+    }
+    val label = when (status) {
+        Status.IDLE -> "Hubungkan"
+        Status.CONNECTED -> "Putuskan"
+        else -> "Batalkan"
+    }
+
+    Box(
+        Modifier.size(232.dp).graphicsLayer { scaleX = scale; scaleY = scale },
+        contentAlignment = Alignment.Center
+    ) {
+        // Cahaya lembut di belakang tombol
+        Box(Modifier.size(232.dp).background(Brush.radialGradient(listOf(accent.copy(alpha = glow), Color.Transparent)), CircleShape))
+
+        // Gelombang keluar saat terhubung
         if (connected) {
-            Box(Modifier.size(200.dp).alpha(pulse).background(cs.primary, CircleShape))
+            Canvas(Modifier.size(232.dp)) {
+                for (k in 0..1) {
+                    val p = (wave + k * 0.5f) % 1f
+                    drawCircle(
+                        color = ConnectedGreen.copy(alpha = (1f - p) * 0.35f),
+                        radius = size.minDimension / 2f * (0.72f + 0.28f * p),
+                        style = Stroke(width = 2.dp.toPx())
+                    )
+                }
+            }
         }
-        if (working) {
-            Canvas(Modifier.size(196.dp).rotate(angle)) {
-                drawArc(
-                    color = cs.primary, startAngle = 0f, sweepAngle = 100f, useCenter = false,
-                    style = Stroke(width = 8.dp.toPx(), cap = StrokeCap.Round)
+
+        // Cincin luar: tipis saat siaga, penuh saat terhubung, komet berputar saat bekerja
+        Canvas(Modifier.size(206.dp).then(if (working) Modifier.rotate(angle) else Modifier)) {
+            val sw = 6.dp.toPx()
+            val inset = sw / 2
+            val tl = Offset(inset, inset)
+            val sz = Size(size.width - sw, size.height - sw)
+            when {
+                working -> drawArc(
+                    brush = Brush.sweepGradient(listOf(Color.Transparent, accent), center),
+                    startAngle = 0f, sweepAngle = 300f, useCenter = false,
+                    topLeft = tl, size = sz, style = Stroke(width = sw, cap = StrokeCap.Round)
+                )
+                connected -> drawArc(
+                    brush = Brush.sweepGradient(listOf(accent, accent.copy(alpha = 0.45f), accent), center),
+                    startAngle = 0f, sweepAngle = 360f, useCenter = false,
+                    topLeft = tl, size = sz, style = Stroke(width = sw, cap = StrokeCap.Round)
+                )
+                else -> drawArc(
+                    color = accent.copy(alpha = 0.45f),
+                    startAngle = 0f, sweepAngle = 360f, useCenter = false,
+                    topLeft = tl, size = sz, style = Stroke(width = 3.dp.toPx())
                 )
             }
         }
+
+        // Badan tombol
         Box(
-            Modifier.size(164.dp).clip(CircleShape).background(bg).clickable(onClick = onClick),
+            Modifier
+                .size(164.dp)
+                .shadow(if (connected) 18.dp else 8.dp, CircleShape, ambientColor = accent, spotColor = accent)
+                .clip(CircleShape)
+                .background(bodyBrush)
+                .border(1.dp, accent.copy(alpha = if (connected) 0.0f else 0.35f), CircleShape)
+                .semantics { contentDescription = label }
+                .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick),
             contentAlignment = Alignment.Center
         ) {
-            Canvas(Modifier.size(64.dp)) {
-                val sw = 7.dp.toPx()
-                val pad = sw / 2
-                drawArc(
-                    color = fg, startAngle = -55f, sweepAngle = 290f, useCenter = false,
-                    topLeft = Offset(pad, pad + 4.dp.toPx()), size = Size(size.width - sw, size.height - sw - 4.dp.toPx()),
-                    style = Stroke(width = sw, cap = StrokeCap.Round)
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Canvas(Modifier.size(58.dp)) {
+                    val sw = 6.5.dp.toPx()
+                    val pad = sw / 2
+                    drawArc(
+                        color = iconColor, startAngle = -55f, sweepAngle = 290f, useCenter = false,
+                        topLeft = Offset(pad, pad + 4.dp.toPx()), size = Size(size.width - sw, size.height - sw - 4.dp.toPx()),
+                        style = Stroke(width = sw, cap = StrokeCap.Round)
+                    )
+                    drawLine(iconColor, Offset(size.width / 2, 0f), Offset(size.width / 2, size.height * 0.46f), strokeWidth = sw, cap = StrokeCap.Round)
+                }
+                Text(
+                    label.uppercase(),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.5.sp,
+                    color = iconColor.copy(alpha = if (connected) 0.95f else 0.85f)
                 )
-                drawLine(fg, Offset(size.width / 2, 0f), Offset(size.width / 2, size.height * 0.46f), strokeWidth = sw, cap = StrokeCap.Round)
             }
         }
     }

@@ -119,42 +119,23 @@ class SlowDnsClient(
         }
     }
 
-    /** Uji cepat: kirim satu kueri TXT ke server DNS lalu catat balasannya (membantu diagnosa jaringan). */
+    /** Uji cepat: kirim kueri TXT ke server DNS lalu catat balasannya (membantu diagnosa jaringan). */
     private fun probe(target: String, ns: String) {
-        try {
-            val host = target.substringBeforeLast(':')
-            val port = target.substringAfterLast(':').toIntOrNull() ?: 53
-            val addr = try {
-                InetAddress.getByName(host)
-            } catch (e: Exception) {
-                LogBus.add("Uji DNS: nama $host tidak bisa di-resolve"); return
-            }
-            val id = (Math.random() * 65535).toInt()
-            val q = ByteArrayOutputStream()
-            q.write(id shr 8); q.write(id and 255)
-            q.write(byteArrayOf(1, 0, 0, 1, 0, 0, 0, 0, 0, 0))
-            for (label in ("t" + (Math.random() * 99999).toInt() + "." + ns).split('.')) {
-                val b = label.toByteArray(); q.write(b.size); q.write(b)
-            }
-            q.write(0); q.write(byteArrayOf(0, 16, 0, 1))
-            val data = q.toByteArray()
-            DatagramSocket().use { sock ->
-                sock.soTimeout = 5000
-                val t0 = System.currentTimeMillis()
-                sock.send(DatagramPacket(data, data.size, addr, port))
-                val buf = ByteArray(2048)
-                val pk = DatagramPacket(buf, buf.size)
-                try {
-                    sock.receive(pk)
-                    val rcode = buf[3].toInt() and 15
-                    val an = ((buf[6].toInt() and 255) shl 8) or (buf[7].toInt() and 255)
-                    LogBus.add("Uji DNS ${addr.hostAddress}:$port: balasan ${pk.length} byte, RCODE=$rcode, jawaban=$an, ${System.currentTimeMillis() - t0} ms")
-                } catch (e: java.net.SocketTimeoutException) {
-                    LogBus.add("Uji DNS ${addr.hostAddress}:$port: tidak ada balasan dalam 5 dtk (bisa sekadar lambat, terowongan tetap dicoba)")
-                }
-            }
-        } catch (e: Throwable) {
-            LogBus.add("Uji DNS gagal: ${e.message}")
+        val host = target.substringBeforeLast(':')
+        val port = target.substringAfterLast(':').toIntOrNull() ?: 53
+        val addr = try {
+            InetAddress.getByName(host)
+        } catch (e: Exception) {
+            LogBus.add("Uji DNS: nama $host tidak bisa di-resolve"); return
+        }
+        val t0 = System.currentTimeMillis()
+        val res = udpProbe(target, ns)
+        val dt = System.currentTimeMillis() - t0
+        if (res != null) {
+            val (rcode, an, len) = res
+            LogBus.add("Uji DNS ${addr.hostAddress}:$port: balasan $len byte, RCODE=$rcode, jawaban=$an, $dt ms")
+        } else {
+            LogBus.add("Uji DNS ${addr.hostAddress}:$port: tidak ada balasan dalam 6 dtk (bisa sekadar lambat, terowongan tetap dicoba)")
         }
     }
 
@@ -184,6 +165,61 @@ class SlowDnsClient(
     companion object {
         /** Jenis jaringan yang DNS-nya dipakai terakhir kali (untuk log). */
         @Volatile var lastDnsNet: String = ""
+
+        /**
+         * Satu kueri TXT acak ke resolver. Mengembalikan Triple(RCODE, jumlah jawaban, panjang paket)
+         * bila ADA balasan apa pun, atau null bila tidak ada balasan sama sekali (timeout).
+         * Balasan apa pun — termasuk NXDOMAIN/SERVFAIL — membuktikan jalur UDP 53 ke resolver
+         * itu hidup. Dipakai juga oleh SlowDnsRunner sebagai gerbang: resolver yang tidak
+         * menjawab jangan dicoba, karena jabat tangan SlowDNS tidak akan pernah selesai
+         * lewat jalur itu (menghemat 60–100 dtk per kandidat yang pasti gagal).
+         * Dua percobaan supaya satu paket yang hilang tidak langsung memvonis resolver.
+         */
+        fun udpProbe(target: String, ns: String, tries: Int = 2, timeoutMs: Int = 3000): Triple<Int, Int, Int>? {
+            try {
+                val host = target.substringBeforeLast(':')
+                val port = target.substringAfterLast(':').toIntOrNull() ?: 53
+                val addr = InetAddress.getByName(host)
+                repeat(tries) {
+                    val id = (Math.random() * 65535).toInt()
+                    val q = ByteArrayOutputStream()
+                    q.write(id shr 8); q.write(id and 255)
+                    q.write(byteArrayOf(1, 0, 0, 1, 0, 0, 0, 0, 0, 0))
+                    for (label in ("t" + (Math.random() * 99999).toInt() + "." + ns).split('.')) {
+                        val b = label.toByteArray(); q.write(b.size); q.write(b)
+                    }
+                    q.write(0); q.write(byteArrayOf(0, 16, 0, 1))
+                    val data = q.toByteArray()
+                    DatagramSocket().use { sock ->
+                        sock.soTimeout = timeoutMs
+                        sock.send(DatagramPacket(data, data.size, addr, port))
+                        val buf = ByteArray(2048)
+                        val pk = DatagramPacket(buf, buf.size)
+                        try {
+                            sock.receive(pk)
+                            val rcode = buf[3].toInt() and 15
+                            val an = ((buf[6].toInt() and 255) shl 8) or (buf[7].toInt() and 255)
+                            return Triple(rcode, an, pk.length)
+                        } catch (_: java.net.SocketTimeoutException) {
+                            // coba sekali lagi
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+            return null
+        }
+
+        /** Alamat "host:port" UDP yang benar-benar dipakai untuk satu entri resolver (null = ikuti profil). */
+        fun effectiveUdpTarget(ctx: Context, p: Profile, resolver: String?): String? {
+            var s = resolver?.trim().orEmpty().ifEmpty { p.dnsServer.trim() }
+            if (s.isEmpty()) {
+                val sys = systemDns(ctx)
+                if (sys.isEmpty()) return null
+                s = sys.first()
+            }
+            return if (s.contains(':')) s else "$s:53"
+        }
 
         /** Server DNS (IPv4) milik jaringan non-VPN; jaringan aktif (yang dipakai internet sekarang) didahulukan. */
         fun systemDns(ctx: Context): List<String> = try {

@@ -45,11 +45,22 @@ class V2rayEngine(
         launchXray(bin, "127.0.0.1" to c.port)
         LogBus.add("Menguji terowongan SlowDNS…")
         var ok = false
+        var tries = 0
         val deadline = System.currentTimeMillis() + probeMs
         while (!stopped && !ok && System.currentTimeMillis() < deadline && proc?.isAlive() == true) {
-            // Satu permintaan lewat VMess+WS (+TLS) di atas MTU kecil bisa >8 dtk; beri waktu per percobaan.
-            ok = NetInfo.probeThroughSocks(socksPort, "connectivitycheck.gstatic.com", "/generate_204", 20_000)
-            if (!ok) Thread.sleep(500)
+            tries++
+            // Percobaan pertama boleh lama (60 dtk): jabat tangan Noise + VMess + WS + TLS
+            // di atas DNS (MTU 125) butuh puluhan detik SEKALI — tiap percobaan membuka
+            // koneksi TCP baru yang mengulang jabat tangan dari nol, jadi 20 dtk tidak
+            // pernah cukup untuk koneksi pertama (jalur SSH memberi 60–100 dtk untuk
+            // hal yang sama). Tanpa ini, terowongan yang sebenarnya sehat selalu
+            // divonis "tidak merespons" lalu kandidat berikutnya mengulang sia-sia.
+            val timeout = if (tries == 1) 60_000 else 20_000
+            ok = NetInfo.probeThroughSocks(socksPort, "connectivitycheck.gstatic.com", "/generate_204", timeout)
+            if (!ok && System.currentTimeMillis() < deadline) {
+                LogBus.add("Terowongan belum merespons (percobaan ke-$tries), mencoba lagi…")
+                Thread.sleep(500)
+            }
         }
         if (!ok) throw IOException("Terowongan SlowDNS tidak merespons (jabat tangan belum selesai). Periksa NS, public key, dan tipe SlowDNS")
         LogBus.add("Terowongan SlowDNS aktif")

@@ -1,6 +1,7 @@
 package com.linvpn.app.core
 
 import android.content.Context
+import com.linvpn.app.data.DnsTransport
 import com.linvpn.app.data.Profile
 import java.io.IOException
 
@@ -33,8 +34,34 @@ object SlowDnsRunner {
         body: (client: SlowDnsClient, timeoutSec: Int) -> T
     ): T {
         val cands = SlowDnsClient.candidates(p)
-        val resolvers = SlowDnsClient.resolvers(ctx, p)
+        val allResolvers = SlowDnsClient.resolvers(ctx, p)
         var last: Throwable? = null
+        // Gerbang resolver (hanya UDP): resolver yang tidak menjawab kueri DNS sama sekali
+        // tidak akan bisa membawa jabat tangan SlowDNS — sebelumnya kode tetap memulai
+        // dnstt di atas jalur mati itu, lalu tiap kandidat membakar 60–100 dtk untuk
+        // jabat tangan yang tidak pernah selesai. Resolver mati dilewati; bila semuanya
+        // mati, tetap coba yang pertama sebagai upaya terakhir (uji bisa salah negatif
+        // di jaringan yang tidak stabil).
+        var resolvers = allResolvers
+        if (p.dnsTransport == DnsTransport.UDP) {
+            val ns = p.nsDomain.trim().trim('.')
+            val alive = ArrayList<String?>()
+            for (res in allResolvers) {
+                val target = SlowDnsClient.effectiveUdpTarget(ctx, p, res)
+                if (target != null && SlowDnsClient.udpProbe(target, ns) != null) {
+                    alive += res
+                } else {
+                    LogBus.add("Resolver ${target ?: res ?: "?"} tidak menjawab kueri DNS (UDP 53 kemungkinan diblokir), lewati")
+                }
+            }
+            if (alive.isNotEmpty()) {
+                resolvers = alive
+            } else {
+                val first = allResolvers.firstOrNull()
+                val target = first?.let { SlowDnsClient.effectiveUdpTarget(ctx, p, it) }
+                LogBus.add("Semua resolver tidak menjawab kueri DNS — tetap mencoba ${target ?: first ?: "?"} sebagai upaya terakhir. Bila gagal, coba kosongkan Resolver (pakai DNS operator), ganti ke 8.8.8.8 / 1.1.1.1, atau ubah transport DNS ke DoH/DoT.")
+            }
+        }
         for ((ri, res) in resolvers.withIndex()) {
             for ((ci, cand) in cands.withIndex()) {
                 if (aborted()) throw IOException("Dibatalkan")

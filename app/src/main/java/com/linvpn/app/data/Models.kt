@@ -62,6 +62,9 @@ data class Profile(
     val dnsServer: String = "", // kosong = pakai DNS perangkat/operator (disarankan)
     val nsDomain: String = "",
     val pubKey: String = "",
+    // Mode SlowDNS HC: kueri DNS dikirim langsung ke IP host (seperti HTTP Custom),
+    // tanpa resolver publik. Untuk akun yang NS-nya tidak terdelegasi di DNS publik.
+    val sdHcMode: Boolean = false,
     // V2Ray
     val v2rayConfig: String = "",
     // SlowDNS lanjutan (VayDNS); 0 = bawaan klien

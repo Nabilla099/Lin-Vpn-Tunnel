@@ -45,6 +45,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -356,6 +357,16 @@ fun ProfileEditor(initial: Profile, onClose: () -> Unit) {
 
                     if (p.type.usesSlowDns) {
                         SectionCard("SlowDNS") {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("Mode SlowDNS HC", style = MaterialTheme.typography.bodyLarge)
+                                    Text(
+                                        "Kueri DNS langsung ke IP host (seperti HTTP Custom), tanpa resolver publik. Untuk akun HC yang NS-nya tidak terdelegasi. Cukup isi Host, NS, dan PubKey; resolver dan transport diabaikan.",
+                                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(checked = p.sdHcMode, onCheckedChange = { p = p.copy(sdHcMode = it) })
+                            }
                             DropdownField(
                                 label = "Tipe koneksi",
                                 valueLabel = p.dnsRecord.label,

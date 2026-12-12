@@ -147,6 +147,11 @@ class SlowDnsClient(
     }
 
     private fun transport(): Pair<String, String> {
+        if (p.sdHcMode) {
+            val ip = hcResolver(p) ?: throw IOException("Mode HC: host ${p.host.trim()} tidak bisa di-resolve ke IP")
+            LogBus.add("Mode SlowDNS HC: kueri langsung ke IP host $ip:53 (tanpa resolver publik)")
+            return "-udp" to if (ip.contains(':')) "[$ip]:53" else "$ip:53"
+        }
         var s = resolver?.trim().orEmpty().ifEmpty { p.dnsServer.trim() }
         if (resolver != null && resolver.isNotBlank()) LogBus.add("Resolver: ${resolver.trim()}")
         if (s.isEmpty() && p.dnsTransport == DnsTransport.UDP) {
@@ -212,6 +217,10 @@ class SlowDnsClient(
 
         /** Alamat "host:port" UDP yang benar-benar dipakai untuk satu entri resolver (null = ikuti profil). */
         fun effectiveUdpTarget(ctx: Context, p: Profile, resolver: String?): String? {
+            if (p.sdHcMode) {
+                val ip = hcResolver(p) ?: return null
+                return if (ip.contains(':')) "[$ip]:53" else "$ip:53"
+            }
             var s = resolver?.trim().orEmpty().ifEmpty { p.dnsServer.trim() }
             if (s.isEmpty()) {
                 val sys = systemDns(ctx)
@@ -255,6 +264,7 @@ class SlowDnsClient(
          * sebagai cadangan (resolver operator sering SERVFAIL).
          */
         fun resolvers(ctx: Context, p: Profile): List<String?> {
+            if (p.sdHcMode) return listOf(null)
             if (p.dnsTransport != DnsTransport.UDP || p.dnsServer.isNotBlank()) return listOf(null)
             val sys = systemDns(ctx)
             val out = LinkedHashSet<String>()
@@ -265,12 +275,30 @@ class SlowDnsClient(
 
         fun validate(p: Profile) {
             require(p.nsDomain.isNotBlank()) { "Name Server (NS) belum diisi" }
-            require(p.dnsTransport == DnsTransport.UDP || p.dnsServer.isNotBlank()) { "Resolver DNS belum diisi" }
+            require(p.sdHcMode || p.dnsTransport == DnsTransport.UDP || p.dnsServer.isNotBlank()) { "Resolver DNS belum diisi" }
             require(p.pubKey.trim().matches(Regex("[0-9a-fA-F]{64}"))) { "Public key harus 64 karakter hex" }
+            require(!p.sdHcMode || p.host.isNotBlank()) { "Mode HC: Host/IP belum diisi" }
+        }
+
+        /** IP host untuk mode HC (IPv4 didahulukan); null bila host tidak ter-resolve. */
+        fun hcResolver(p: Profile): String? = try {
+            val host = p.host.trim().trim('[', ']')
+            val addrs = InetAddress.getAllByName(host).toList()
+            (addrs.firstOrNull { it is Inet4Address } ?: addrs.firstOrNull())?.hostAddress
+        } catch (_: Throwable) {
+            null
         }
 
         /** Urutan percobaan menurut tipe koneksi yang dipilih. */
-        fun candidates(p: Profile): List<Candidate> = when (p.dnsRecord) {
+        fun candidates(p: Profile): List<Candidate> = when {
+            // Server HC mendukung TXT/NULL (antara lain); coba TXT dnstt dulu, lalu NULL.
+            p.sdHcMode && p.dnsRecord == DnsRecordType.AUTO -> listOf(
+                Candidate(Bin.DNSTT, null),
+                Candidate(Bin.VAYDNS, "null"),
+                Candidate(Bin.VAYDNS, "txt", compat = true),
+                Candidate(Bin.VAYDNS, "txt")
+            )
+            else -> when (p.dnsRecord) {
             DnsRecordType.AUTO -> listOf(
                 Candidate(Bin.VAYDNS, "aaaa"),
                 Candidate(Bin.VAYDNS, "null"),
@@ -279,7 +307,8 @@ class SlowDnsClient(
                 Candidate(Bin.VAYDNS, "txt")
             )
             DnsRecordType.TXT -> listOf(Candidate(Bin.DNSTT, null))
-            else -> listOf(Candidate(Bin.VAYDNS, p.dnsRecord.arg))
+                else -> listOf(Candidate(Bin.VAYDNS, p.dnsRecord.arg))
+            }
         }
     }
 }

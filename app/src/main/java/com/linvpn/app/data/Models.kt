@@ -29,7 +29,9 @@ enum class DnsTransport(val label: String) {
  */
 enum class DnsRecordType(val label: String, val arg: String?) {
     AUTO("Otomatis", null),
-    TXT("TXT", "txt"),
+    TXT("TXT (dnstt)", "txt"),
+    TXT_VAYDNS("TXT (VayDNS)", "txt"),
+    TXT_COMPAT("TXT kompatibel", "txt"),
     NULL("NULL", "null"),
     CNAME("CNAME", "cname"),
     A("A", "a"),

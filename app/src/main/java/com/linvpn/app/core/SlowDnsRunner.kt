@@ -74,11 +74,20 @@ object SlowDnsRunner {
             for ((ci, cand) in cands.withIndex()) {
                 if (aborted()) throw IOException("Dibatalkan")
                 val isLast = ri == resolvers.size - 1 && ci == cands.size - 1
+                // Otomatis kini mencoba banyak tipe: batasi tiap percobaan agar tidak
+                // menunggu 60 dtk x 11 tipe. Mode HC langsung ke IP server, jadi
+                // jabat tangan yang sehat jauh lebih cepat daripada lewat resolver.
+                val trySec = when {
+                    isLast -> if (p.sdHcMode) 60 else LAST_SEC
+                    p.sdHcMode -> 25
+                    cands.size > 5 -> 35
+                    else -> TRY_SEC
+                }
                 val c = SlowDnsClient(ctx, p, cand, Net.freePort(), res)
                 publish(c)
                 try {
                     c.start()
-                    return body(c, if (isLast) LAST_SEC else TRY_SEC)
+                    return body(c, trySec)
                 } catch (e: Throwable) {
                     c.stop()
                     publish(null)

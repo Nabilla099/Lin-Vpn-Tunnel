@@ -375,8 +375,13 @@ fun ProfileEditor(initial: Profile, onClose: () -> Unit) {
                             )
                             Text(
                                 when (p.dnsRecord) {
-                                    DnsRecordType.AUTO -> "Mencoba AAAA, NULL, TXT (dnstt), lalu TXT kompatibel secara berurutan."
+                                    DnsRecordType.AUTO -> if (p.sdHcMode)
+                                        "Mencoba TXT (dnstt), NULL, TXT kompatibel, TXT (VayDNS), CNAME, AAAA, A, MX, NS, SRV, lalu CAA. Tipe HC ST/FT/RX/VX/TU/HC/BX/LC adalah mode khusus HTTP Custom dan belum didukung klien dnstt/VayDNS, jadi tidak ditampilkan sebagai pilihan palsu."
+                                    else
+                                        "Mencoba AAAA, NULL, TXT (dnstt), TXT kompatibel, TXT (VayDNS), CNAME, A, MX, NS, SRV, lalu CAA secara berurutan."
                                     DnsRecordType.TXT -> "Klien dnstt standar."
+                                    DnsRecordType.TXT_VAYDNS -> "Klien VayDNS dengan record TXT."
+                                    DnsRecordType.TXT_COMPAT -> "Klien VayDNS mode kompatibel dnstt (record TXT)."
                                     else -> "Klien VayDNS: server harus memakai tipe ${p.dnsRecord.label} yang sama."
                                 },
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant

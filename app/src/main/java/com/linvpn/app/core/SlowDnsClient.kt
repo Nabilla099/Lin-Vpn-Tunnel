@@ -152,7 +152,8 @@ class SlowDnsClient(
                 "Mode HC: host ${hostOnly(p.host)} tidak bisa di-resolve ke IP. " +
                     "Coba isi Host:Port dengan IP langsung, mis. 1.2.3.4:22"
             )
-            LogBus.add("Mode SlowDNS HC: kueri langsung ke IP host $ip:53 (tanpa resolver publik)")
+            LogBus.add("Mode SlowDNS HC: kueri DNS langsung ke IP host $ip:53 (tanpa resolver publik)")
+            LogBus.add("Port 53 = pintu SlowDNS; SSH ${p.host.trim()} berada di dalam terowongan (upstream server), bukan koneksi langsung ke port SSH")
             return "-udp" to if (ip.contains(':')) "[$ip]:53" else "$ip:53"
         }
         var s = resolver?.trim().orEmpty().ifEmpty { p.dnsServer.trim() }
@@ -394,12 +395,21 @@ class SlowDnsClient(
 
         /** Urutan percobaan menurut tipe koneksi yang dipilih. */
         fun candidates(p: Profile): List<Candidate> = when {
-            // Server HC mendukung TXT/NULL (antara lain); coba TXT dnstt dulu, lalu NULL.
+            // Otomatis mencoba SEMUA tipe yang didukung klien dnstt/VayDNS.
+            // Mode HC (langsung ke IP server) mendahulukan TXT/NULL ala HC,
+            // lalu tipe lain sebagai cadangan bila server mendukungnya.
             p.sdHcMode && p.dnsRecord == DnsRecordType.AUTO -> listOf(
                 Candidate(Bin.DNSTT, null),
                 Candidate(Bin.VAYDNS, "null"),
                 Candidate(Bin.VAYDNS, "txt", compat = true),
-                Candidate(Bin.VAYDNS, "txt")
+                Candidate(Bin.VAYDNS, "txt"),
+                Candidate(Bin.VAYDNS, "cname"),
+                Candidate(Bin.VAYDNS, "aaaa"),
+                Candidate(Bin.VAYDNS, "a"),
+                Candidate(Bin.VAYDNS, "mx"),
+                Candidate(Bin.VAYDNS, "ns"),
+                Candidate(Bin.VAYDNS, "srv"),
+                Candidate(Bin.VAYDNS, "caa")
             )
             else -> when (p.dnsRecord) {
             DnsRecordType.AUTO -> listOf(
@@ -407,9 +417,17 @@ class SlowDnsClient(
                 Candidate(Bin.VAYDNS, "null"),
                 Candidate(Bin.DNSTT, null),
                 Candidate(Bin.VAYDNS, "txt", compat = true),
-                Candidate(Bin.VAYDNS, "txt")
+                Candidate(Bin.VAYDNS, "txt"),
+                Candidate(Bin.VAYDNS, "cname"),
+                Candidate(Bin.VAYDNS, "a"),
+                Candidate(Bin.VAYDNS, "mx"),
+                Candidate(Bin.VAYDNS, "ns"),
+                Candidate(Bin.VAYDNS, "srv"),
+                Candidate(Bin.VAYDNS, "caa")
             )
             DnsRecordType.TXT -> listOf(Candidate(Bin.DNSTT, null))
+            DnsRecordType.TXT_VAYDNS -> listOf(Candidate(Bin.VAYDNS, "txt"))
+            DnsRecordType.TXT_COMPAT -> listOf(Candidate(Bin.VAYDNS, "txt", compat = true))
                 else -> listOf(Candidate(Bin.VAYDNS, p.dnsRecord.arg))
             }
         }

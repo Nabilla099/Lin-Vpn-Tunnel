@@ -148,7 +148,10 @@ class SlowDnsClient(
 
     private fun transport(): Pair<String, String> {
         if (p.sdHcMode) {
-            val ip = hcResolver(p) ?: throw IOException("Mode HC: host ${p.host.trim()} tidak bisa di-resolve ke IP")
+            val ip = hcResolver(ctx, p) ?: throw IOException(
+                "Mode HC: host ${hostOnly(p.host)} tidak bisa di-resolve ke IP. " +
+                    "Coba isi Host:Port dengan IP langsung, mis. 1.2.3.4:22"
+            )
             LogBus.add("Mode SlowDNS HC: kueri langsung ke IP host $ip:53 (tanpa resolver publik)")
             return "-udp" to if (ip.contains(':')) "[$ip]:53" else "$ip:53"
         }
@@ -218,7 +221,7 @@ class SlowDnsClient(
         /** Alamat "host:port" UDP yang benar-benar dipakai untuk satu entri resolver (null = ikuti profil). */
         fun effectiveUdpTarget(ctx: Context, p: Profile, resolver: String?): String? {
             if (p.sdHcMode) {
-                val ip = hcResolver(p) ?: return null
+                val ip = hcResolver(ctx, p) ?: return null
                 return if (ip.contains(':')) "[$ip]:53" else "$ip:53"
             }
             var s = resolver?.trim().orEmpty().ifEmpty { p.dnsServer.trim() }
@@ -280,11 +283,111 @@ class SlowDnsClient(
             require(!p.sdHcMode || p.host.isNotBlank()) { "Mode HC: Host/IP belum diisi" }
         }
 
-        /** IP host untuk mode HC (IPv4 didahulukan); null bila host tidak ter-resolve. */
-        fun hcResolver(p: Profile): String? = try {
-            val host = p.host.trim().trim('[', ']')
-            val addrs = InetAddress.getAllByName(host).toList()
-            (addrs.firstOrNull { it is Inet4Address } ?: addrs.firstOrNull())?.hostAddress
+        /**
+         * Nama host saja dari kolom "SSH Host:Port" (mis. pro.example.net:22 -> pro.example.net).
+         * Kolom itu memang berisi host:port, jadi port WAJIB dibuang sebelum resolve —
+         * InetAddress.getAllByName("pro.example.net:22") selalu gagal — itulah yang membuat
+         * Mode HC tidak pernah bisa jalan selama kolom host berisi host:port (nama maupun IP).
+         * IPv6 dalam kurung siku [::1]:22 dan IPv6 polos juga ditangani.
+         */
+        fun hostOnly(raw: String): String {
+            var h = raw.trim()
+            if (h.startsWith("[")) {
+                val end = h.indexOf(']')
+                if (end > 0) return h.substring(1, end)
+            }
+            // Satu titik dua + angka di belakangnya = port; banyak titik dua = IPv6 polos.
+            if (h.count { it == ':' } == 1) {
+                val suffix = h.substringAfterLast(':')
+                if (suffix.isNotEmpty() && suffix.all { it.isDigit() }) h = h.substringBeforeLast(':')
+            }
+            return h.trim().trimEnd('.')
+        }
+
+        /** Cache hasil resolve host HC supaya gerbang + tiap kandidat tidak mengulang kueri DNS. */
+        @Volatile private var hcCache: Pair<String, String>? = null
+
+        /**
+         * IP host untuk mode HC (IPv4 didahulukan); null bila host tidak ter-resolve.
+         * Urutan: IP literal -> DNS sistem -> kueri A langsung via UDP ke resolver yang diisi
+         * pengguna (bila ada), DNS jaringan, lalu 8.8.8.8 / 1.1.1.1. Jalur langsung ini penting
+         * saat kuota habis / DNS sistem tidak menjawab padahal UDP 53 masih terbuka — persis
+         * situasi pemakaian SlowDNS. Pengaturan Resolver/auto DNS memang diabaikan untuk
+         * terowongannya di Mode HC, tapi tetap dipakai di sini hanya untuk mencari IP host.
+         */
+        fun hcResolver(ctx: Context, p: Profile): String? {
+            val host = hostOnly(p.host)
+            if (host.isEmpty()) return null
+            hcCache?.let { if (it.first == host) return it.second }
+            val ip = resolveHost(ctx, p, host) ?: return null
+            hcCache = host to ip
+            return ip
+        }
+
+        private fun resolveHost(ctx: Context, p: Profile, host: String): String? {
+            // IP literal tidak butuh DNS sama sekali.
+            if (host.matches(Regex("\\d{1,3}(\\.\\d{1,3}){3}")) || host.contains(':')) return host
+            try {
+                val addrs = InetAddress.getAllByName(host).toList()
+                (addrs.firstOrNull { it is Inet4Address } ?: addrs.firstOrNull())?.hostAddress?.let { return it }
+            } catch (_: Throwable) {
+            }
+            val servers = LinkedHashSet<String>()
+            p.dnsServer.trim().takeIf { it.matches(Regex("\\d{1,3}(\\.\\d{1,3}){3}(:\\d+)?")) }
+                ?.let { servers += it.substringBefore(':') }
+            servers += systemDns(ctx)
+            servers += "8.8.8.8"
+            servers += "1.1.1.1"
+            for (srv in servers) {
+                queryA(srv, host)?.let { return it }
+            }
+            return null
+        }
+
+        /** Satu kueri A langsung ke server DNS via UDP; mengembalikan IPv4 pertama atau null. */
+        private fun queryA(server: String, host: String): String? = try {
+            val id = (Math.random() * 65535).toInt()
+            val q = ByteArrayOutputStream()
+            q.write(id shr 8); q.write(id and 255)
+            q.write(byteArrayOf(1, 0, 0, 1, 0, 0, 0, 0, 0, 0))
+            for (label in host.split('.')) {
+                val b = label.toByteArray(); q.write(b.size); q.write(b)
+            }
+            q.write(0); q.write(byteArrayOf(0, 1, 0, 1))
+            val data = q.toByteArray()
+            DatagramSocket().use { sock ->
+                sock.soTimeout = 3000
+                sock.send(DatagramPacket(data, data.size, InetAddress.getByName(server), 53))
+                val buf = ByteArray(2048)
+                val pk = DatagramPacket(buf, buf.size)
+                sock.receive(pk)
+                val len = pk.length
+                if (len < 12) return null
+                val qd = ((buf[4].toInt() and 255) shl 8) or (buf[5].toInt() and 255)
+                val an = ((buf[6].toInt() and 255) shl 8) or (buf[7].toInt() and 255)
+                var pos = 12
+                fun skipName(): Boolean {
+                    while (pos < len) {
+                        val n = buf[pos].toInt() and 255
+                        if (n == 0) { pos++; return true }
+                        if (n and 0xC0 == 0xC0) { pos += 2; return true }
+                        pos += n + 1
+                    }
+                    return false
+                }
+                repeat(qd) { if (!skipName()) return null; pos += 4 }
+                repeat(an) {
+                    if (!skipName() || pos + 10 > len) return null
+                    val type = ((buf[pos].toInt() and 255) shl 8) or (buf[pos + 1].toInt() and 255)
+                    val rdlen = ((buf[pos + 8].toInt() and 255) shl 8) or (buf[pos + 9].toInt() and 255)
+                    pos += 10
+                    if (type == 1 && rdlen == 4 && pos + 4 <= len) {
+                        return (0..3).joinToString(".") { (buf[pos + it].toInt() and 255).toString() }
+                    }
+                    pos += rdlen
+                }
+                null
+            }
         } catch (_: Throwable) {
             null
         }

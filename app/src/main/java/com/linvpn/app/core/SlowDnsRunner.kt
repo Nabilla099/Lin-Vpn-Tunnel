@@ -50,12 +50,20 @@ object SlowDnsRunner {
                 val target = SlowDnsClient.effectiveUdpTarget(ctx, p, res)
                 if (target != null && SlowDnsClient.udpProbe(target, ns) != null) {
                     alive += res
+                } else if (p.sdHcMode && target == null) {
+                    // Mode HC tanpa target berarti host-nya yang gagal di-resolve, bukan resolver mati.
+                    LogBus.add("Mode HC: host ${SlowDnsClient.hostOnly(p.host)} tidak bisa di-resolve ke IP (pengaturan Resolver/auto DNS diabaikan di Mode HC)")
                 } else {
                     LogBus.add("Resolver ${target ?: res ?: "?"} tidak menjawab kueri DNS (UDP 53 kemungkinan diblokir), lewati")
                 }
             }
             if (alive.isNotEmpty()) {
                 resolvers = alive
+            } else if (p.sdHcMode) {
+                val target = SlowDnsClient.effectiveUdpTarget(ctx, p, null)
+                if (target != null) {
+                    LogBus.add("Mode HC: IP host $target tidak menjawab uji DNS — tetap dicoba sebagai upaya terakhir (server HC bisa saja hanya menjawab kueri SlowDNS).")
+                }
             } else {
                 val first = allResolvers.firstOrNull()
                 val target = first?.let { SlowDnsClient.effectiveUdpTarget(ctx, p, it) }

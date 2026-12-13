@@ -376,12 +376,15 @@ fun ProfileEditor(initial: Profile, onClose: () -> Unit) {
                             Text(
                                 when (p.dnsRecord) {
                                     DnsRecordType.AUTO -> if (p.sdHcMode)
-                                        "Mencoba TXT (dnstt), NULL, TXT kompatibel, TXT (VayDNS), CNAME, AAAA, A, MX, NS, SRV, lalu CAA. Tipe HC ST/FT/RX/VX/TU/HC/BX/LC adalah mode khusus HTTP Custom dan belum didukung klien dnstt/VayDNS, jadi tidak ditampilkan sebagai pilihan palsu."
+                                        "Mencoba TXT (dnstt), NULL, TXT kompatibel, TXT (VayDNS), CNAME, AAAA, A, MX, NS, SRV, lalu CAA. Tipe ST/HC/FT/RX/VX/TU/BX/LC juga tersedia sebagai preset eksperimental ala HTTP Custom."
                                     else
                                         "Mencoba AAAA, NULL, TXT (dnstt), TXT kompatibel, TXT (VayDNS), CNAME, A, MX, NS, SRV, lalu CAA secara berurutan."
                                     DnsRecordType.TXT -> "Klien dnstt standar."
                                     DnsRecordType.TXT_VAYDNS -> "Klien VayDNS dengan record TXT."
                                     DnsRecordType.TXT_COMPAT -> "Klien VayDNS mode kompatibel dnstt (record TXT)."
+                                    DnsRecordType.ST, DnsRecordType.HC, DnsRecordType.FT, DnsRecordType.RX,
+                                    DnsRecordType.VX, DnsRecordType.TU, DnsRecordType.BX, DnsRecordType.LC ->
+                                        "Preset ${p.dnsRecord.label} eksperimental: mencoba urutan transport dnstt/VayDNS nyata dengan tuning berbeda. Protokol asli tipe ini milik HTTP Custom dan tidak terbuka, jadi hasil bisa beda dari HC — kirim log-nya untuk disetel lagi."
                                     else -> "Klien VayDNS: server harus memakai tipe ${p.dnsRecord.label} yang sama."
                                 },
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant

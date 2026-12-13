@@ -29,12 +29,19 @@ class SlowDnsClient(
 ) {
     enum class Bin(val lib: String) { DNSTT("libdnstt.so"), VAYDNS("libvaydns.so") }
 
-    data class Candidate(val bin: Bin, val record: String?, val compat: Boolean = false) {
+    data class Candidate(
+        val bin: Bin, val record: String?, val compat: Boolean = false,
+        val preset: String? = null, val qnameLen: Int = 0,
+        val workers: Int = 0, val timeoutMs: Int = 0
+    ) {
         val label: String
-            get() = when {
-                bin == Bin.DNSTT -> "TXT (dnstt)"
-                compat -> "TXT (VayDNS kompatibel dnstt)"
-                else -> (record ?: "txt").uppercase() + " (VayDNS)"
+            get() {
+                val base = when {
+                    bin == Bin.DNSTT -> "TXT (dnstt)"
+                    compat -> "TXT (VayDNS kompatibel dnstt)"
+                    else -> (record ?: "txt").uppercase() + " (VayDNS)"
+                }
+                return if (preset == null) base else "$preset → $base"
             }
     }
 
@@ -98,9 +105,12 @@ class SlowDnsClient(
             // Bawaan VayDNS hanya menunggu 500 ms untuk jawaban asli; lewat resolver seluler yang harus meneruskan
             // ke server (bisa >1 detik) jawaban sah sering terbuang. Beri waktu lebih longgar.
             if (p.dnsTransport == DnsTransport.UDP) {
-                args += listOf("-udp-timeout", "${p.sdTimeoutMs.coerceIn(200, 20000)}ms", "-udp-workers", "${p.sdWorkers.coerceIn(4, 200)}")
+                val tmo = if (cand.timeoutMs > 0) cand.timeoutMs else p.sdTimeoutMs
+                val wrk = if (cand.workers > 0) cand.workers else p.sdWorkers
+                args += listOf("-udp-timeout", "${tmo.coerceIn(200, 20000)}ms", "-udp-workers", "${wrk.coerceIn(4, 200)}")
             }
-            if (p.sdQnameLen in 50..253) args += listOf("-max-qname-len", p.sdQnameLen.toString())
+            val qlen = if (cand.qnameLen in 50..253) cand.qnameLen else p.sdQnameLen
+            if (qlen in 50..253) args += listOf("-max-qname-len", qlen.toString())
             if (p.sdLabels > 0) args += listOf("-max-num-labels", p.sdLabels.toString())
             if (p.sdIdleSec > 0) args += listOf("-idle-timeout", "${p.sdIdleSec}s")
             if (p.sdKeepaliveSec > 0) args += listOf("-keepalive", "${p.sdKeepaliveSec}s")
@@ -428,6 +438,40 @@ class SlowDnsClient(
             DnsRecordType.TXT -> listOf(Candidate(Bin.DNSTT, null))
             DnsRecordType.TXT_VAYDNS -> listOf(Candidate(Bin.VAYDNS, "txt"))
             DnsRecordType.TXT_COMPAT -> listOf(Candidate(Bin.VAYDNS, "txt", compat = true))
+            // Preset HC eksperimental: urutan transport nyata yang berbeda-beda.
+            DnsRecordType.ST -> listOf(
+                Candidate(Bin.DNSTT, null, preset = "ST"),
+                Candidate(Bin.VAYDNS, "null", preset = "ST"),
+                Candidate(Bin.VAYDNS, "txt", compat = true, preset = "ST"))
+            DnsRecordType.HC -> listOf(
+                Candidate(Bin.VAYDNS, "null", preset = "HC"),
+                Candidate(Bin.DNSTT, null, preset = "HC"),
+                Candidate(Bin.VAYDNS, "txt", preset = "HC"))
+            DnsRecordType.FT -> listOf(
+                Candidate(Bin.VAYDNS, "txt", preset = "FT", qnameLen = 253, workers = 128, timeoutMs = 2000),
+                Candidate(Bin.VAYDNS, "null", preset = "FT", workers = 128, timeoutMs = 2000),
+                Candidate(Bin.DNSTT, null, preset = "FT"))
+            DnsRecordType.RX -> listOf(
+                Candidate(Bin.VAYDNS, "null", preset = "RX", workers = 96),
+                Candidate(Bin.VAYDNS, "cname", preset = "RX"),
+                Candidate(Bin.VAYDNS, "txt", compat = true, preset = "RX"))
+            DnsRecordType.VX -> listOf(
+                Candidate(Bin.VAYDNS, "txt", preset = "VX", qnameLen = 200),
+                Candidate(Bin.VAYDNS, "aaaa", preset = "VX"),
+                Candidate(Bin.VAYDNS, "caa", preset = "VX"))
+            DnsRecordType.TU -> listOf(
+                Candidate(Bin.DNSTT, null, preset = "TU"),
+                Candidate(Bin.VAYDNS, "txt", compat = true, preset = "TU"),
+                Candidate(Bin.VAYDNS, "txt", preset = "TU"))
+            DnsRecordType.BX -> listOf(
+                Candidate(Bin.VAYDNS, "txt", preset = "BX", qnameLen = 253, workers = 96),
+                Candidate(Bin.VAYDNS, "caa", preset = "BX"),
+                Candidate(Bin.VAYDNS, "null", preset = "BX"))
+            DnsRecordType.LC -> listOf(
+                Candidate(Bin.VAYDNS, "aaaa", preset = "LC", qnameLen = 100, workers = 32),
+                Candidate(Bin.VAYDNS, "a", preset = "LC", qnameLen = 100, workers = 32),
+                Candidate(Bin.VAYDNS, "cname", preset = "LC"),
+                Candidate(Bin.VAYDNS, "mx", preset = "LC"))
                 else -> listOf(Candidate(Bin.VAYDNS, p.dnsRecord.arg))
             }
         }

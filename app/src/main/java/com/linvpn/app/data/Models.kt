@@ -39,7 +39,18 @@ enum class DnsRecordType(val label: String, val arg: String?) {
     MX("MX", "mx"),
     NS("NS", "ns"),
     SRV("SRV", "srv"),
-    CAA("CAA", "caa")
+    CAA("CAA", "caa"),
+    // Preset tipe ala HTTP Custom. Protokol ST/FT/RX/VX/TU/HC/BX/LC milik HC
+    // tidak terbuka, jadi tiap preset menjalankan urutan transport dnstt/VayDNS
+    // nyata dengan urutan + tuning berbeda (eksperimental, dicoba di HP).
+    ST("ST (HC)", null),
+    HC("HC", null),
+    FT("FT (HC)", null),
+    RX("RX (HC)", null),
+    VX("VX (HC)", null),
+    TU("TU (HC)", null),
+    BX("BX (HC)", null),
+    LC("LC (HC)", null)
 }
 
 @Serializable

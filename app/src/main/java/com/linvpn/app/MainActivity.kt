@@ -18,7 +18,10 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.List
@@ -178,7 +181,13 @@ private fun AppRoot(onConnect: (String) -> Unit, onDisconnect: () -> Unit, onRec
         AlertDialog(
             onDismissRequest = { VpnState.bannerPopup.value = false },
             title = { Text("Pesan dari server") },
-            text = { Box(Modifier.fillMaxWidth()) { HtmlText(banner, Modifier.fillMaxWidth()) } },
+            text = {
+                // Banner server bisa panjang: popup harus bisa digulir, tidak meluber.
+                Box(
+                    Modifier.fillMaxWidth().heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState())
+                ) { HtmlText(banner, Modifier.fillMaxWidth(), fontSizeSp = 13) }
+            },
             confirmButton = { TextButton(onClick = { VpnState.bannerPopup.value = false }) { Text("OK") } }
         )
     }

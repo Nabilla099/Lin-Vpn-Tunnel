@@ -9,9 +9,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
@@ -84,9 +87,31 @@ fun LogScreen() {
         LazyColumn(
             state = state,
             modifier = Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             itemsIndexed(lines) { _, l ->
+                // Log server SSH (HTML): satu kartu berwarna rapi, link bisa diklik.
+                if (l.html != null) {
+                    Card(
+                        Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                        )
+                    ) {
+                        Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                            Text(
+                                "[${l.time}] Pesan dari server",
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            HtmlText(l.html, Modifier.fillMaxWidth().padding(top = 4.dp), fontSizeSp = 13)
+                        }
+                    }
+                    return@itemsIndexed
+                }
                 val bad = l.text.contains("Gagal", true) || l.text.contains("error", true) || l.text.contains("ditolak", true) ||
                     l.text.contains("terputus", true) || l.text.contains("tidak valid", true)
                 val good = l.text.startsWith("Terhubung") || l.text.contains("berhasil", true) || l.text.contains("aktif", true)

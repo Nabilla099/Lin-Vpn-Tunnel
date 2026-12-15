@@ -1,13 +1,14 @@
 package com.linvpn.app.ui
 
-import android.os.Build
-import android.text.Html
-import android.text.Spanned
-import android.text.style.BackgroundColorSpan
-import android.text.style.ForegroundColorSpan
-import android.text.style.StrikethroughSpan
-import android.text.style.StyleSpan
-import android.text.style.UnderlineSpan
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.ParagraphStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withLink
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.sp
+import com.linvpn.app.core.Banner
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -260,38 +261,79 @@ fun ChoiceDialog(
 }
 
 
-/** Catatan penyedia: mendukung HTML/CSS sederhana (warna teks & latar, tebal, miring, garis bawah). */
-fun htmlToAnnotated(html: String): androidx.compose.ui.text.AnnotatedString {
-    val sp: Spanned = if (Build.VERSION.SDK_INT >= 24) {
-        Html.fromHtml(html, Html.FROM_HTML_MODE_COMPACT)
-    } else {
-        @Suppress("DEPRECATION") Html.fromHtml(html)
+/**
+ * Render HTML log server SSH / catatan penyedia dengan rapi:
+ * warna <font color>, <b>/<i>/<u>, link <a href> bisa diklik, <br>/<p> jadi
+ * baris baru, text-align:center dihormati, garis hias dibuang.
+ * Warna server yang terlalu gelap di tema gelap (atau terlalu terang di tema
+ * terang) disesuaikan supaya tetap terbaca, hue-nya dipertahankan.
+ */
+private fun readableColor(argb: Int, dark: Boolean): Color {
+    var r = (argb shr 16) and 0xFF
+    var g = (argb shr 8) and 0xFF
+    var b = argb and 0xFF
+    val lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0
+    if (dark && lum < 0.38) {
+        val f = (0.38 - lum) / (1.0 - lum) * 0.85
+        r += ((255 - r) * f).toInt(); g += ((255 - g) * f).toInt(); b += ((255 - b) * f).toInt()
+    } else if (!dark && lum > 0.78) {
+        val f = (lum - 0.78) / lum * 0.8
+        r -= (r * f).toInt(); g -= (g * f).toInt(); b -= (b * f).toInt()
     }
-    val text = sp.toString().trimEnd()
+    return Color(0xFF000000.toInt() or (r shl 16) or (g shl 8) or b)
+}
+
+fun htmlToAnnotated(html: String, dark: Boolean = false): androidx.compose.ui.text.AnnotatedString {
+    val lines = Banner.parse(html)
     return buildAnnotatedString {
-        append(text)
-        for (span in sp.getSpans(0, sp.length, Any::class.java)) {
-            val st = sp.getSpanStart(span).coerceIn(0, text.length)
-            val en = sp.getSpanEnd(span).coerceIn(0, text.length)
-            if (en <= st) continue
-            when (span) {
-                is ForegroundColorSpan -> addStyle(SpanStyle(color = Color(span.foregroundColor)), st, en)
-                is BackgroundColorSpan -> addStyle(SpanStyle(background = Color(span.backgroundColor)), st, en)
-                is UnderlineSpan -> addStyle(SpanStyle(textDecoration = TextDecoration.Underline), st, en)
-                is StrikethroughSpan -> addStyle(SpanStyle(textDecoration = TextDecoration.LineThrough), st, en)
-                is StyleSpan -> when (span.style) {
-                    android.graphics.Typeface.BOLD -> addStyle(SpanStyle(fontWeight = FontWeight.Bold), st, en)
-                    android.graphics.Typeface.ITALIC -> addStyle(SpanStyle(fontStyle = FontStyle.Italic), st, en)
-                    android.graphics.Typeface.BOLD_ITALIC ->
-                        addStyle(SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic), st, en)
+        lines.forEachIndexed { li, line ->
+            val para = if (line.center) ParagraphStyle(textAlign = TextAlign.Center)
+                       else ParagraphStyle(textAlign = TextAlign.Start)
+            withStyle(para) {
+                for (seg in line.segs) {
+                    val style = SpanStyle(
+                        color = seg.color?.let { readableColor(it, dark) } ?: Color.Unspecified,
+                        background = seg.background?.let { Color(it) } ?: Color.Unspecified,
+                        fontWeight = if (seg.bold) FontWeight.Bold else null,
+                        fontStyle = if (seg.italic) FontStyle.Italic else null,
+                        textDecoration = when {
+                            seg.underline && seg.strike ->
+                                TextDecoration.combine(listOf(TextDecoration.Underline, TextDecoration.LineThrough))
+                            seg.underline || seg.href != null -> TextDecoration.Underline
+                            seg.strike -> TextDecoration.LineThrough
+                            else -> null
+                        }
+                    )
+                    if (seg.href != null) {
+                        withLink(LinkAnnotation.Url(seg.href, TextLinkStyles(style = style))) {
+                            append(seg.text)
+                        }
+                    } else {
+                        withStyle(style) { append(seg.text) }
+                    }
                 }
+                if (li < lines.lastIndex) append("\n")
             }
         }
     }
 }
 
 @Composable
-fun HtmlText(html: String, modifier: Modifier = Modifier) {
-    val a = remember(html) { htmlToAnnotated(html) }
-    Text(a, modifier, style = MaterialTheme.typography.bodyMedium)
+fun HtmlText(
+    html: String,
+    modifier: Modifier = Modifier,
+    maxLines: Int = Int.MAX_VALUE,
+    fontSizeSp: Int = 14
+) {
+    val dark = isSystemInDarkTheme()
+    val a = remember(html, dark) { htmlToAnnotated(html, dark) }
+    Text(
+        a,
+        modifier,
+        style = MaterialTheme.typography.bodyMedium.copy(
+            fontSize = fontSizeSp.sp,
+            lineHeight = (fontSizeSp + 6).sp
+        ),
+        maxLines = maxLines
+    )
 }

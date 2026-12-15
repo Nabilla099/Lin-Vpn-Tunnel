@@ -19,7 +19,8 @@ import java.util.Locale
  * tidak di-recompose ratusan kali per detik saat log ramai.
  */
 object LogBus {
-    data class Line(val time: String, val text: String)
+    /** html != null = log server SSH: dirender berwarna sebagai satu kartu, text = versi bersihnya. */
+    data class Line(val time: String, val text: String, val html: String? = null)
 
     private val _lines = MutableStateFlow<List<Line>>(emptyList())
     val lines: StateFlow<List<Line>> = _lines.asStateFlow()
@@ -54,7 +55,12 @@ object LogBus {
         }
     }
 
+    @Volatile private var lastServerClean: String = ""
+    @Volatile private var lastServerAt: Long = 0
+
     fun add(msg: String) {
+        // Pesan server yang berisi HTML jangan dipecah jadi tag mentah per baris.
+        if (Banner.hasHtml(msg)) { addServer(msg); return }
         val t = fmt.get()!!.format(Date())
         for (raw in msg.split('\n')) {
             val s = raw.trimEnd('\r')
@@ -62,9 +68,26 @@ object LogBus {
         }
     }
 
-    fun clear() {
-        _lines.value = emptyList()
+    /** Log server dari akun SSH: satu entri kartu HTML rapi, bukan belasan baris tag. */
+    fun addServer(rawHtml: String) {
+        val clean = Banner.clean(rawHtml)
+        if (clean.isBlank()) return
+        val now = System.currentTimeMillis()
+        // Banner yang sama dikirim ulang server (auth + keyboard-interactive) cukup sekali.
+        if (clean == lastServerClean && now - lastServerAt < 15_000) return
+        lastServerClean = clean; lastServerAt = now
+        val t = fmt.get()!!.format(Date())
+        queue.trySend(Line(t, "Pesan dari server:\n$clean", rawHtml.trim()))
     }
 
-    fun asText(): String = _lines.value.joinToString("\n") { "[${it.time}] ${it.text}" }
+    fun clear() {
+        _lines.value = emptyList()
+        lastServerClean = ""; lastServerAt = 0
+    }
+
+    /** Salin/bagikan: selalu teks bersih tanpa HTML mentah. */
+    fun asText(): String = _lines.value.joinToString("\n") { l ->
+        if (l.html != null) "[${l.time}] " + l.text.replace("\n", "\n  ")
+        else "[${l.time}] ${l.text}"
+    }
 }

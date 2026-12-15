@@ -132,11 +132,15 @@ class SshEngine(
 
     private fun onBanner(text: String) {
         if (text.isBlank()) return
-        // Log: teks bersih tanpa HTML mentah. Popup/kartu: HTML asli agar warna server tampil.
-        val clean = Banner.clean(text)
-        if (clean.isNotBlank()) LogBus.add("Pesan server:\n$clean")
-        VpnState.banner.value = text.trim()
-        if (com.linvpn.app.data.Store.settings.value.showBanner) VpnState.bannerPopup.value = true
+        // Log server SSH: satu kartu HTML berwarna di tab Log (salin = teks bersih).
+        // Popup/kartu Beranda memakai HTML yang sama, dirender rapi oleh HtmlText.
+        val trimmed = text.trim()
+        val isNew = VpnState.banner.value != trimmed
+        LogBus.addServer(trimmed)
+        VpnState.banner.value = trimmed
+        if (isNew && com.linvpn.app.data.Store.settings.value.showBanner) {
+            VpnState.bannerPopup.value = true
+        }
     }
 
     private fun friendly(e: JSchException): String {
@@ -186,6 +190,11 @@ class SshEngine(
         override fun promptKeyboardInteractive(
             destination: String?, name: String?, instruction: String?,
             prompt: Array<String>?, echo: BooleanArray?
-        ): Array<String>? = prompt?.map { pass }?.toTypedArray()
+        ): Array<String>? {
+            // Sebagian server menaruh log/banner akunnya di instruction, bukan showMessage.
+            val info = listOfNotNull(name, instruction).joinToString("\n").trim()
+            if (info.isNotBlank() && !info.contains("password", true)) onMsg(info)
+            return prompt?.map { pass }?.toTypedArray()
+        }
     }
 }

@@ -524,20 +524,25 @@ private fun IpCard(status: Status) {
 @Composable
 private fun BannerCard() {
     val banner by VpnState.banner.collectAsState()
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by remember(banner) { mutableStateOf(false) }
     if (banner.isBlank()) return
+    val lineCount = remember(banner) { com.linvpn.app.core.Banner.parse(banner).size }
+    val long = lineCount > 8
     SectionCard("Pesan dari server") {
-        Box(Modifier.fillMaxWidth().clickable { expanded = !expanded }) {
-            if (expanded) HtmlText(banner, Modifier.fillMaxWidth())
-            else Text(
-                com.linvpn.app.core.Banner.clean(banner),
-                style = MaterialTheme.typography.bodySmall,
-                maxLines = 6,
-                modifier = Modifier.fillMaxWidth()
+        // Selalu render HTML-nya (warna/link server), pratinjau 8 baris bila panjang.
+        Box(
+            Modifier.fillMaxWidth()
+                .then(if (long) Modifier.clickable { expanded = !expanded } else Modifier)
+        ) {
+            HtmlText(
+                banner,
+                Modifier.fillMaxWidth(),
+                maxLines = if (expanded || !long) Int.MAX_VALUE else 8,
+                fontSizeSp = 13
             )
         }
-        Text(
-            if (expanded) "Ketuk untuk menciutkan" else "Ketuk untuk membuka semua",
+        if (long) Text(
+            if (expanded) "Ketuk untuk menciutkan" else "Ketuk untuk membuka semua ($lineCount baris)",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )

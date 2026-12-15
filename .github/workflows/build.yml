@@ -44,7 +44,7 @@ jobs:
         with:
           path: app/src/main/jniLibs
           # Naikkan angka v1 bila ingin memaksa membangun ulang (mis. untuk memperbarui Xray/dnstt).
-          key: natives-v1-${{ hashFiles('scripts/build-natives.sh') }}
+          key: natives-v2-sshv2ray-${{ hashFiles('scripts/build-natives.sh') }}
 
       - name: Bangun komponen native
         if: steps.cache.outputs.cache-hit != 'true'
@@ -183,14 +183,6 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
-      # Tiap APK diunggah sebagai berkas sendiri (tidak digabung jadi satu ZIP).
-      - name: Unggah APK universal
-        uses: actions/upload-artifact@v7
-        with:
-          path: dist/LinVpn-${{ steps.ver.outputs.name }}-universal.apk
-          archive: false
-          retention-days: 30
-          if-no-files-found: error
 
       - name: Buat rilis GitHub
         if: steps.ver.outputs.release == 'true'

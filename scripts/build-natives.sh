@@ -3,9 +3,8 @@
 # app/src/main/jniLibs/<abi>/ dengan nama libXXX.so (agar ikut dipaketkan & bisa dieksekusi).
 #
 #   libhev-socks5-tunnel.so  tun2socks (JNI)          <- wajib
-#   libdnstt.so              klien SlowDNS tipe TXT    <- wajib
 #   libxray.so               inti V2Ray (Xray)         <- wajib
-#   libvaydns.so             klien SlowDNS tipe lain   <- opsional (gagal = peringatan)
+# SlowDNS (dnstt/VayDNS) sudah dibuang: aplikasi hanya SSH + V2Ray, ukuran jauh lebih kecil.
 #
 # Dijalankan di GitHub Actions (ubuntu-latest: NDK + Go tersedia), bisa juga lokal.
 set -euo pipefail
@@ -90,30 +89,12 @@ if ! build_hev "$API"; then
 fi
 [ -f "$WORK/min-sdk" ] && cp "$WORK/min-sdk" "$OUT/min-sdk.txt" || true
 
-# --- 2. dnstt (SlowDNS tipe TXT) ---------------------------------------------------------------
-echo "== dnstt"
-clone https://www.bamsoftware.com/git/dnstt.git "$WORK/dnstt" 2>/dev/null \
-  || clone https://repo.or.cz/dnstt.git "$WORK/dnstt"
-for abi in armeabi-v7a arm64-v8a; do go_build "$WORK/dnstt" ./dnstt-client libdnstt.so "$abi"; done
-
-# --- 3. Xray (V2Ray) -----------------------------------------------------------------------------
+# --- 2. Xray (V2Ray) -----------------------------------------------------------------------------
 echo "== xray"
 if [ -z "$XRAY_REF" ]; then XRAY_REF="$(latest_tag https://github.com/XTLS/Xray-core 'v*')"; fi
 echo "Xray-core: ${XRAY_REF:-HEAD}"
 clone https://github.com/XTLS/Xray-core "$WORK/xray" "$XRAY_REF"
 for abi in armeabi-v7a arm64-v8a; do go_build "$WORK/xray" ./main libxray.so "$abi"; done
-
-# --- 4. VayDNS (opsional: tipe record selain TXT) -----------------------------------------------
-echo "== vaydns (opsional)"
-if clone https://github.com/net2share/vaydns "$WORK/vaydns"; then
-  ok=1
-  for abi in armeabi-v7a arm64-v8a; do
-    go_build "$WORK/vaydns" ./vaydns-client libvaydns.so "$abi" || ok=0
-  done
-  [ "$ok" = 1 ] || echo "::warning::VayDNS gagal dibuild; tipe SlowDNS selain TXT tidak tersedia"
-else
-  echo "::warning::VayDNS tidak bisa diunduh; tipe SlowDNS selain TXT tidak tersedia"
-fi
 
 echo "== hasil"
 find "$OUT" -type f -name '*.so' -printf '%P  %s bytes\n' | sort

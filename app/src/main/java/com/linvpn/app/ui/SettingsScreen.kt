@@ -108,7 +108,7 @@ fun SettingsScreen() {
                 SettingSwitch("Sambung ulang saat jaringan berganti", "Wi-Fi ↔ seluler", s.reconnectOnNetwork) { v -> upd { it.copy(reconnectOnNetwork = v) } }
                 SettingDivider()
                 SettingItem("Timeout koneksi", "${s.connectTimeoutSec} dtk") {
-                    dlg = Dlg.Num("Timeout koneksi (detik)", "SlowDNS minimal 45 dtk otomatis", s.connectTimeoutSec, 5, 180) { a, v -> a.copy(connectTimeoutSec = v) }
+                    dlg = Dlg.Num("Timeout koneksi (detik)", "Batas waktu menghubungkan", s.connectTimeoutSec, 5, 180) { a, v -> a.copy(connectTimeoutSec = v) }
                 }
                 SettingDivider()
                 SettingItem("Keep-alive SSH", "${s.keepAliveSec} dtk", "Interval ping agar sesi tidak diputus") {

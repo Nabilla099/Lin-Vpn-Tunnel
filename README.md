@@ -26,10 +26,12 @@
 
 | | |
 |---|---|
-| **Banyak metode koneksi** | SSH WebSocket / Payload, SSH TLS, SSH SlowDNS, V2Ray, dan V2Ray SlowDNS. |
+| **SSH & V2Ray saja** | SSH Payload/WebSocket, SSH TLS, dan V2Ray (vmess/vless/trojan/ss). Fokus dua metode agar ringan. |
 | **Manajemen profil** | Simpan banyak akun, ganti dengan satu ketukan, duplikat, ekspor, dan impor. |
 | **Berbagi profil** | Bagikan lewat berkas atau tautan, dengan opsi kedaluwarsa, catatan berwarna, dan perlindungan. |
-| **SlowDNS lengkap** | Pilihan tipe koneksi, name server, dan public key. |
+| **Impor link V2Ray** | Tempel link vmess/vless/trojan/ss — satu atau banyak sekaligus, JSON, atau subscription base64. |
+| **Ukuran kecil** | Tanpa SlowDNS/dnstt/VayDNS, tanpa APK universal, minify aktif. Satu APK per ABI. |
+| **Status jujur** | V2Ray hanya dinyatakan terhubung setelah uji lalu lintas nyata; logo notifikasi berubah (menghubungkan/terhubung/gagal). |
 | **Beranda informatif** | Tombol sambung, durasi, kecepatan unduh dan unggah secara langsung, IP lokal, serta pesan dari penyedia akun. |
 | **Notifikasi praktis** | Tombol *Putuskan* dan *Hubungkan ulang*, lengkap dengan kecepatan terkini. |
 | **Sambung ulang otomatis** | Kembali tersambung saat koneksi terputus atau jaringan berganti. |
@@ -52,13 +54,12 @@
    |---|---|
    | `arm64-v8a` | Hampir semua ponsel terbaru (64-bit) |
    | `armeabi-v7a` | Perangkat lama (32-bit) |
-   | `universal` | Bila ragu; ukuran lebih besar |
 
 3. Buka berkas APK, lalu izinkan pemasangan dari sumber ini bila diminta.
 
 ## Memulai
 
-1. Buka **Profil**, tambahkan akun, lalu pilih metode koneksi.
+1. Buka **Profil**: tambah akun SSH, atau ketuk **Impor link V2Ray** dan tempel link-nya.
 2. Kembali ke **Beranda**, pilih profil, lalu ketuk tombol sambung.
 3. Pantau kecepatan dan status langsung dari Beranda atau bilah notifikasi.
 

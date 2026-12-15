@@ -102,7 +102,7 @@ object ProfileShare {
             val padLen = ((plain[plain.size - 2].toInt() and 255) shl 8) or (plain[plain.size - 1].toInt() and 255)
             val gz = plain.copyOfRange(0, plain.size - 2 - padLen)
             val text = GZIPInputStream(ByteArrayInputStream(gz)).use { String(it.readBytes()) }
-            json.decodeFromString<List<Profile>>(text)
+            json.decodeFromString<List<Profile>>(Store.migrateLegacy(text))
         } catch (e: Exception) {
             null
         }

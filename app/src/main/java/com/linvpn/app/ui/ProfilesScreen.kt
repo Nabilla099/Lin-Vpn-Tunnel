@@ -37,6 +37,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -67,12 +68,9 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import android.widget.Toast
-import com.linvpn.app.core.SlowDnsClient
 import com.linvpn.app.core.Status
 import com.linvpn.app.core.V2rayConfig
 import com.linvpn.app.core.VpnState
-import com.linvpn.app.data.DnsRecordType
-import com.linvpn.app.data.DnsTransport
 import com.linvpn.app.data.Profile
 import com.linvpn.app.data.ProfileType
 import com.linvpn.app.data.Store
@@ -84,8 +82,10 @@ fun ProfilesScreen(onEdit: (Profile?) -> Unit) {
     val status by VpnState.status.collectAsState()
     var deleting by remember { mutableStateOf<Profile?>(null) }
     var importing by remember { mutableStateOf(false) }
+    var importingV2ray by remember { mutableStateOf(false) }
     var exporting by remember { mutableStateOf<List<Profile>?>(null) }
     if (importing) ImportDialog { importing = false }
+    if (importingV2ray) ImportV2rayDialog { importingV2ray = false }
     exporting?.let { ExportDialog(it) { exporting = null } }
 
     Box(Modifier.fillMaxSize()) {
@@ -98,12 +98,15 @@ fun ProfilesScreen(onEdit: (Profile?) -> Unit) {
                 Text("Belum ada profil", style = MaterialTheme.typography.titleLarge)
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "Tambahkan akun SSH atau konfigurasi V2Ray untuk mulai terhubung.",
+                    "Lin Vpn hanya memakai SSH dan V2Ray. Tambahkan akun SSH, atau impor link V2Ray (vmess/vless/trojan/ss).",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Spacer(Modifier.height(12.dp))
-                TextButton(onClick = { importing = true }) { Text("Impor dari berkas / tautan") }
+                Spacer(Modifier.height(16.dp))
+                Button(onClick = { importingV2ray = true }, modifier = Modifier.fillMaxWidth()) { Text("Impor link V2Ray") }
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(onClick = { onEdit(Profile(name = "SSH baru")) }, modifier = Modifier.fillMaxWidth()) { Text("Tambah akun SSH") }
+                TextButton(onClick = { importing = true }) { Text("Impor dari berkas / tautan lin-vpn") }
             }
         } else {
             LazyColumn(
@@ -112,15 +115,26 @@ fun ProfilesScreen(onEdit: (Profile?) -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 item {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton(onClick = { importing = true }) { Text("Impor") }
-                        TextButton(onClick = { exporting = profiles }) { Text("Ekspor semua") }
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Profil", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                        Text(
+                            "SSH & V2Ray · ${profiles.size} profil",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = { importingV2ray = true }) { Text("Impor link V2Ray") }
+                            OutlinedButton(onClick = { onEdit(Profile(name = "SSH baru")) }) { Text("+ SSH") }
+                            OutlinedButton(onClick = { onEdit(Profile(name = "V2Ray baru", type = ProfileType.V2RAY)) }) { Text("+ V2Ray") }
+                            TextButton(onClick = { importing = true }) { Text("Impor berkas") }
+                            TextButton(onClick = { exporting = profiles }) { Text("Ekspor semua") }
+                        }
                     }
                 }
                 items(profiles, key = { it.id }) { p ->
                     val selected = (settings.lastProfileId.ifBlank { profiles.first().id }) == p.id
                     ProfileCard(
-                        p, selected, status != Status.IDLE,
+                        p, selected, status != Status.IDLE && status != Status.FAILED,
                         onSelect = { Store.updateSettings { it.copy(lastProfileId = p.id) } },
                         onEdit = { onEdit(p) },
                         onExport = { exporting = listOf(p) },
@@ -201,21 +215,10 @@ private fun validate(p: Profile): String? {
         if (p.port !in 1..65535) return "Port SSH tidak valid"
         if ((p.proxyHost.isBlank()) != (p.proxyPort == 0)) return "Proxy: isi host dan port, atau kosongkan keduanya"
     }
-    if (p.type == ProfileType.SSH_SLOWDNS && p.host.isNotBlank()) {
-        val pt = p.host.trim().substringAfterLast(':', "")
-        if (p.host.contains(':') && pt.toIntOrNull()?.let { it in 1..65535 } != true) return "Port pada SSH Host:Port tidak valid"
-    }
-    if (p.type.usesSlowDns) {
-        try {
-            SlowDnsClient.validate(p)
-        } catch (e: IllegalArgumentException) {
-            return e.message
-        }
-    }
     if (p.type.isV2ray) {
         if (p.v2rayConfig.isBlank()) return "Konfigurasi V2Ray kosong"
         try {
-            V2rayConfig.prepare(p.v2rayConfig, 1080, null)
+            V2rayConfig.prepare(p.v2rayConfig, 1080)
         } catch (e: Exception) {
             return "Konfigurasi V2Ray tidak valid: ${e.message}"
         }
@@ -272,16 +275,41 @@ fun ProfileEditor(initial: Profile, onClose: () -> Unit) {
                     }
                     SectionCard("Metode") {
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            ProfileType.values().forEach { t ->
+                            FilterChip(
+                                selected = p.type.isSsh,
+                                onClick = { if (!p.type.isSsh) p = p.copy(type = ProfileType.SSH_PAYLOAD, port = if (p.port == 443) 80 else p.port) },
+                                label = { Text("SSH") }
+                            )
+                            FilterChip(
+                                selected = p.type.isV2ray,
+                                onClick = { if (!p.type.isV2ray) p = p.copy(type = ProfileType.V2RAY) },
+                                label = { Text("V2Ray") }
+                            )
+                        }
+                        if (p.type.isSsh) {
+                            Text(
+                                "Mode SSH",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 FilterChip(
-                                    selected = p.type == t,
+                                    selected = p.type == ProfileType.SSH_PAYLOAD,
                                     onClick = {
-                                        var np = p.copy(type = t)
-                                        if (t == ProfileType.SSH_TLS && p.port == 80) np = np.copy(port = 443)
-                                        if (t == ProfileType.SSH_PAYLOAD && p.port == 443) np = np.copy(port = 80)
+                                        var np = p.copy(type = ProfileType.SSH_PAYLOAD)
+                                        if (p.port == 443) np = np.copy(port = 80)
                                         p = np
                                     },
-                                    label = { Text(t.label) }
+                                    label = { Text("Payload / WebSocket") }
+                                )
+                                FilterChip(
+                                    selected = p.type == ProfileType.SSH_TLS,
+                                    onClick = {
+                                        var np = p.copy(type = ProfileType.SSH_TLS)
+                                        if (p.port == 80) np = np.copy(port = 443)
+                                        p = np
+                                    },
+                                    label = { Text("TLS") }
                                 )
                             }
                         }
@@ -289,22 +317,12 @@ fun ProfileEditor(initial: Profile, onClose: () -> Unit) {
 
                     if (p.type.isSsh) {
                         SectionCard("Akun SSH") {
-                            if (p.type == ProfileType.SSH_SLOWDNS) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedTextField(
-                                    value = p.host, onValueChange = { p = p.copy(host = it.trim()) },
-                                    label = { Text("SSH Host:Port") },
-                                    placeholder = { Text("mis. selowdns.vpnstore28.my.id:53") },
-                                    supportingText = { Text("Port ikut di host, contoh ssh.example.com:22") },
-                                    singleLine = true, modifier = Modifier.fillMaxWidth()
+                                    value = p.host, onValueChange = { p = p.copy(host = it) },
+                                    label = { Text("Host / IP server") }, singleLine = true, modifier = Modifier.weight(1f)
                                 )
-                            } else {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedTextField(
-                                        value = p.host, onValueChange = { p = p.copy(host = it) },
-                                        label = { Text("Host / IP server") }, singleLine = true, modifier = Modifier.weight(1f)
-                                    )
-                                    NumField("Port", p.port, { p = p.copy(port = it) }, Modifier.weight(0.45f))
-                                }
+                                NumField("Port", p.port, { p = p.copy(port = it) }, Modifier.weight(0.45f))
                             }
                             OutlinedTextField(
                                 value = p.username, onValueChange = { p = p.copy(username = it) },
@@ -355,99 +373,29 @@ fun ProfileEditor(initial: Profile, onClose: () -> Unit) {
                         }
                     }
 
-                    if (p.type.usesSlowDns) {
-                        SectionCard("SlowDNS") {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f)) {
-                                    Text("Mode SlowDNS HC", style = MaterialTheme.typography.bodyLarge)
-                                    Text(
-                                        "Kueri DNS langsung ke IP host (seperti HTTP Custom), tanpa resolver publik. Untuk akun HC yang NS-nya tidak terdelegasi. Cukup isi Host, NS, dan PubKey; resolver dan transport diabaikan.",
-                                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                Switch(checked = p.sdHcMode, onCheckedChange = { p = p.copy(sdHcMode = it) })
-                            }
-                            DropdownField(
-                                label = "Tipe koneksi",
-                                valueLabel = p.dnsRecord.label,
-                                options = DnsRecordType.values().map { it.label to it },
-                                onSelect = { p = p.copy(dnsRecord = it) }
-                            )
-                            Text(
-                                when (p.dnsRecord) {
-                                    DnsRecordType.AUTO -> if (p.sdHcMode)
-                                        "Mencoba TXT (dnstt), NULL, TXT kompatibel, TXT (VayDNS), CNAME, AAAA, A, MX, NS, SRV, lalu CAA. Tipe ST/HC/FT/RX/VX/TU/BX/LC juga tersedia sebagai preset eksperimental ala HTTP Custom."
-                                    else
-                                        "Mencoba AAAA, NULL, TXT (dnstt), TXT kompatibel, TXT (VayDNS), CNAME, A, MX, NS, SRV, lalu CAA secara berurutan."
-                                    DnsRecordType.TXT -> "Klien dnstt standar."
-                                    DnsRecordType.TXT_VAYDNS -> "Klien VayDNS dengan record TXT."
-                                    DnsRecordType.TXT_COMPAT -> "Klien VayDNS mode kompatibel dnstt (record TXT)."
-                                    DnsRecordType.ST, DnsRecordType.HC, DnsRecordType.FT, DnsRecordType.RX,
-                                    DnsRecordType.VX, DnsRecordType.TU, DnsRecordType.BX, DnsRecordType.LC ->
-                                        "Preset ${p.dnsRecord.label} eksperimental: mencoba urutan transport dnstt/VayDNS nyata dengan tuning berbeda. Protokol asli tipe ini milik HTTP Custom dan tidak terbuka, jadi hasil bisa beda dari HC — kirim log-nya untuk disetel lagi."
-                                    else -> "Klien VayDNS: server harus memakai tipe ${p.dnsRecord.label} yang sama."
-                                },
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            DropdownField(
-                                label = "Transport DNS",
-                                valueLabel = p.dnsTransport.label,
-                                options = DnsTransport.values().map { it.label to it },
-                                onSelect = { p = p.copy(dnsTransport = it) }
-                            )
-                            OutlinedTextField(
-                                value = p.dnsServer, onValueChange = { p = p.copy(dnsServer = it) },
-                                supportingText = {
-                                    if (p.dnsTransport == DnsTransport.UDP)
-                                        Text("Kosongkan untuk memakai DNS jaringan.")
-                                },
-                                label = {
-                                    Text(
-                                        when (p.dnsTransport) {
-                                            DnsTransport.UDP -> "Resolver DNS (kosong = DNS jaringan)"
-                                            DnsTransport.DOT -> "Resolver DoT (mis. dns.google:853)"
-                                            DnsTransport.DOH -> "URL DoH (mis. https://dns.google/dns-query)"
-                                        }
-                                    )
-                                },
-                                singleLine = true, modifier = Modifier.fillMaxWidth()
-                            )
-                            OutlinedTextField(
-                                value = p.nsDomain, onValueChange = { p = p.copy(nsDomain = it) },
-                                label = { Text("Name Server (NS)") }, singleLine = true, modifier = Modifier.fillMaxWidth()
-                            )
-                            OutlinedTextField(
-                                value = p.pubKey, onValueChange = { p = p.copy(pubKey = it.trim()) },
-                                label = { Text("Public key NS (64 hex)") }, minLines = 2, maxLines = 3,
-                                textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            var adv by remember { mutableStateOf(false) }
-                            TextButton(onClick = { adv = !adv }) { Text(if (adv) "Sembunyikan setelan lanjutan" else "Setelan lanjutan (VayDNS)") }
-                            if (adv) {
-                                Text(
-                                    "0 = bawaan klien. Idle dan keepalive harus sama dengan server. Berlaku untuk tipe selain TXT (dnstt).",
-                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    NumField("QNAME maks (bawaan 101)", p.sdQnameLen, { p = p.copy(sdQnameLen = it) }, Modifier.weight(1f))
-                                    NumField("Label maks", p.sdLabels, { p = p.copy(sdLabels = it) }, Modifier.weight(1f))
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    NumField("Timeout UDP (ms)", p.sdTimeoutMs, { p = p.copy(sdTimeoutMs = it) }, Modifier.weight(1f))
-                                    NumField("Pekerja UDP", p.sdWorkers, { p = p.copy(sdWorkers = it) }, Modifier.weight(1f))
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    NumField("Idle (detik)", p.sdIdleSec, { p = p.copy(sdIdleSec = it) }, Modifier.weight(1f))
-                                    NumField("Keepalive (detik)", p.sdKeepaliveSec, { p = p.copy(sdKeepaliveSec = it) }, Modifier.weight(1f))
-                                }
-                                NumField("Batas kueri/detik (0 = tanpa batas)", p.sdRps, { p = p.copy(sdRps = it) }, Modifier.fillMaxWidth())
-                            }
-                        }
-                    }
-
                     if (p.type.isV2ray) {
                         SectionCard("Konfigurasi V2Ray") {
+                            var linkText by remember { mutableStateOf("") }
+                            OutlinedTextField(
+                                value = linkText, onValueChange = { linkText = it },
+                                label = { Text("Tempel link vmess/vless/trojan/ss") },
+                                placeholder = { Text("vless://…  ·  vmess://…  ·  trojan://…  ·  ss://…") },
+                                minLines = 1, maxLines = 3, modifier = Modifier.fillMaxWidth()
+                            )
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(onClick = {
+                                    val r = V2rayConfig.importText(linkText)
+                                    if (r == null) {
+                                        Toast.makeText(ctx, "Link tidak dikenali — periksa vmess/vless/trojan/ss-nya", Toast.LENGTH_LONG).show()
+                                    } else {
+                                        p = p.copy(v2rayConfig = r.second, name = if (p.name in listOf("Profil baru", "V2Ray baru")) r.first else p.name)
+                                        linkText = ""
+                                        formVer++
+                                        Toast.makeText(ctx, "Link V2Ray terimpor: ${r.first}", Toast.LENGTH_SHORT).show()
+                                    }
+                                }) { Text("Impor link ini") }
+                                OutlinedButton(onClick = { linkText = clip.getText()?.text.orEmpty().trim() }) { Text("Tempel dari clipboard") }
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 FilterChip(selected = formMode, onClick = { formMode = true; formVer++ }, label = { Text("Formulir") })
                                 FilterChip(selected = !formMode, onClick = { formMode = false }, label = { Text("JSON") })
@@ -491,7 +439,7 @@ fun ProfileEditor(initial: Profile, onClose: () -> Unit) {
                                 }) { Text("Rapikan") }
                             }
                             Text(
-                                "Inbound SOCKS diatur otomatis oleh aplikasi. Hindari aturan geoip/geosite karena berkas geo tidak disertakan.",
+                                "Inbound SOCKS diatur otomatis. Aturan geoip/geosite dibuang otomatis (berkas geo tidak disertakan agar APK kecil). Saat connect, koneksi diuji nyata — bila server tidak menjawab, status jadi Gagal.",
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
@@ -510,4 +458,55 @@ fun ProfileEditor(initial: Profile, onClose: () -> Unit) {
             }
         }
     }
+}
+
+/** Dialog impor link V2Ray: tempel satu/banyak link (vmess/vless/trojan/ss) atau JSON/subscription base64. */
+@Composable
+fun ImportV2rayDialog(onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    val clip = LocalClipboardManager.current
+    var text by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Impor link V2Ray") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Tempel link vmess://, vless://, trojan://, atau ss:// — boleh banyak sekaligus (satu per baris), JSON lengkap, atau teks subscription base64.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = text, onValueChange = { text = it; error = null },
+                    label = { Text("Link V2Ray") }, minLines = 3, maxLines = 8,
+                    textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                TextButton(onClick = { text = clip.getText()?.text.orEmpty().trim(); error = null }) {
+                    Text("Tempel dari clipboard")
+                }
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            }
+        },
+        confirmButton = {
+            Button(enabled = text.isNotBlank(), onClick = {
+                val list = V2rayConfig.importLinks(text)
+                if (list.isEmpty()) {
+                    error = "Tidak ada link vmess/vless/trojan/ss yang valid di teks itu."
+                } else {
+                    val profiles = list.map { (name, cfg) ->
+                        Profile(name = name.ifBlank { "V2Ray" }, type = ProfileType.V2RAY, v2rayConfig = cfg)
+                    }
+                    Store.importList(profiles)
+                    Store.profiles.value.lastOrNull()?.let { last ->
+                        Store.updateSettings { it.copy(lastProfileId = last.id) }
+                    }
+                    Toast.makeText(ctx, "${profiles.size} profil V2Ray diimpor", Toast.LENGTH_SHORT).show()
+                    onDismiss()
+                }
+            }) { Text("Impor") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Batal") } }
+    )
 }

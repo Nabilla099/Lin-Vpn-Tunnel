@@ -23,6 +23,8 @@ android {
         targetSdk = 34
         versionCode = appVersionCode
         versionName = appVersionName
+        // Hanya bahasa yang dipakai: buang resource bahasa lain dari library.
+        resConfigs("id", "en")
     }
 
     // Keystore disuplai lewat environment (dibuat otomatis oleh workflow bila belum ada).
@@ -41,8 +43,9 @@ android {
 
     buildTypes {
         release {
-            // Opsional: ./gradlew assembleRelease -Pminify=true (aturan keep ada di proguard-rules.pro)
-            val minify = (findProperty("minify") as String?) == "true"
+            // Minify + shrink resources SELALU aktif (target ukuran kecil).
+            // Matikan hanya untuk debug: -Pminify=false
+            val minify = (findProperty("minify") as String?) != "false"
             isMinifyEnabled = minify
             isShrinkResources = minify
             val rel = signingConfigs.getByName("release")
@@ -51,13 +54,14 @@ android {
         }
     }
 
-    // Satu APK per arsitektur (32-bit & 64-bit) + satu APK universal.
+    // Satu APK per arsitektur (32-bit & 64-bit), TANPA universal:
+    // universal memuat native dua ABI sekaligus sehingga ukuran terpasang membengkak (~113 MB).
     splits {
         abi {
             isEnable = true
             reset()
             include("armeabi-v7a", "arm64-v8a")
-            isUniversalApk = true
+            isUniversalApk = false
         }
     }
 
@@ -75,9 +79,9 @@ android {
 
     packaging {
         jniLibs {
-            // Binary dnstt & xray dijalankan sebagai proses, jadi harus diekstrak ke disk.
+            // Binary xray dijalankan sebagai proses, jadi harus diekstrak ke disk.
             useLegacyPackaging = true
-            keepDebugSymbols += setOf("**/libxray.so", "**/libdnstt.so")
+            // Simbol debug dibuang (ukuran kecil); jangan keepDebugSymbols.
         }
         resources {
             excludes += setOf("/META-INF/{AL2.0,LGPL2.1}", "/META-INF/versions/**", "/META-INF/DEPENDENCIES")

@@ -50,6 +50,7 @@ import com.linvpn.app.data.Profile
 import com.linvpn.app.data.Store
 import com.linvpn.app.service.LinVpnService
 import com.linvpn.app.ui.HomeScreen
+import com.linvpn.app.ui.HtmlText
 import com.linvpn.app.ui.LinTheme
 import com.linvpn.app.ui.LogScreen
 import com.linvpn.app.ui.ProfileEditor
@@ -176,7 +177,7 @@ private fun AppRoot(onConnect: (String) -> Unit, onDisconnect: () -> Unit, onRec
         AlertDialog(
             onDismissRequest = { VpnState.bannerPopup.value = false },
             title = { Text("Pesan dari server") },
-            text = { Text(banner) },
+            text = { Box(Modifier.fillMaxWidth()) { HtmlText(banner, Modifier.fillMaxWidth()) } },
             confirmButton = { TextButton(onClick = { VpnState.bannerPopup.value = false }) { Text("OK") } }
         )
     }

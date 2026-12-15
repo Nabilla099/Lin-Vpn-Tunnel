@@ -13,6 +13,11 @@ import java.util.UUID
 object Store {
     private lateinit var prefs: SharedPreferences
 
+    /** Profil SlowDNS lama -> SSH/V2Ray biasa (SlowDNS dibuang). Kunci lama lain diabaikan Json. */
+    fun migrateLegacy(text: String): String = text
+        .replace("\"SSH_SLOWDNS\"", "\"SSH_PAYLOAD\"")
+        .replace("\"V2RAY_SLOWDNS\"", "\"V2RAY\"")
+
     val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
@@ -30,7 +35,7 @@ object Store {
         if (::prefs.isInitialized) return
         prefs = ctx.applicationContext.getSharedPreferences("lin_store", Context.MODE_PRIVATE)
         _profiles.value = runCatching {
-            json.decodeFromString<List<Profile>>(prefs.getString("profiles", "[]") ?: "[]")
+            json.decodeFromString<List<Profile>>(migrateLegacy(prefs.getString("profiles", "[]") ?: "[]"))
         }.getOrDefault(emptyList())
         _settings.value = runCatching {
             json.decodeFromString<AppSettings>(prefs.getString("settings", "{}") ?: "{}")
@@ -80,7 +85,7 @@ object Store {
     /** Mengembalikan jumlah profil yang berhasil diimpor, atau -1 bila format salah. */
     fun importProfiles(text: String): Int {
         return try {
-            val list = json.decodeFromString<List<Profile>>(text)
+            val list = json.decodeFromString<List<Profile>>(migrateLegacy(text))
             list.forEach { saveProfile(it.copy(id = UUID.randomUUID().toString())) }
             list.size
         } catch (e: Exception) {

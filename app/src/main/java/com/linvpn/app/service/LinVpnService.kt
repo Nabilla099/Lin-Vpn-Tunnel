@@ -49,6 +49,7 @@ class LinVpnService : VpnService() {
         const val ACTION_RECONNECT = "com.linvpn.app.RECONNECT"
         const val EXTRA_PROFILE = "profile_id"
         private const val NOTIF_ID = 1
+        private const val NOTIF_FAILED_ID = 2
         private const val TUN_ADDR = "198.18.0.1"
         private const val DNS_ADDR = "198.18.0.2"
 
@@ -83,7 +84,9 @@ class LinVpnService : VpnService() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var netCallback: ConnectivityManager.NetworkCallback? = null
     private val signal = LinkedBlockingQueue<Unit>()
-    private var lastNotifText = ""
+    private var lastNotifKey = ""
+    @Volatile private var finalFailure: String? = null
+    @Volatile private var retryNote = ""
 
     // ---- Siklus hidup ----------------------------------------------------------------------
 
@@ -126,18 +129,15 @@ class LinVpnService : VpnService() {
         if (worker?.isAlive == true) return
         val profile = Store.profiles.value.firstOrNull { it.id == profileId }
         if (profile == null) {
-            LogBus.add("Profil belum dipilih / tidak ditemukan")
-            finishService()
+            failFinal("Profil belum dipilih / tidak ditemukan")
             return
         }
         if (profile.isExpired()) {
-            LogBus.add("Profil \"${profile.name}\" sudah kedaluwarsa. Hubungi penyedia untuk memperbarui.")
-            finishService()
+            failFinal("Profil \"${profile.name}\" sudah kedaluwarsa. Hubungi penyedia untuk memperbarui.")
             return
         }
         if (profile.blockRoot && com.linvpn.app.core.RootCheck.isRooted()) {
-            LogBus.add("Profil ini tidak mengizinkan perangkat root.")
-            finishService()
+            failFinal("Profil ini tidak mengizinkan perangkat root.")
             return
         }
         stopRequested = false
@@ -152,6 +152,7 @@ class LinVpnService : VpnService() {
     private fun stopVpn() {
         if (worker?.isAlive != true) {
             VpnState.reset()
+            cancelFailedNotification()
             finishService()
             return
         }
@@ -176,8 +177,11 @@ class LinVpnService : VpnService() {
         VpnState.profileName.value = profile.name
         VpnState.banner.value = ""
         VpnState.bannerPopup.value = false
+        finalFailure = null
+        retryNote = ""
+        cancelFailedNotification()
         if (st.clearLogOnConnect) LogBus.clear()
-        logHeader()
+        logHeader(profile)
         NativeProcess.killStale()
         acquireWakeLock(st)
         registerNetworkWatcher(st)
@@ -207,6 +211,8 @@ class LinVpnService : VpnService() {
                         prevRx = 0L
                     }
                     failures = 0
+                    retryNote = ""
+                    VpnState.lastError.value = ""
                     VpnState.status.value = Status.CONNECTED
                     LogBus.add("Terhubung")
                     updateNotification()
@@ -234,6 +240,10 @@ class LinVpnService : VpnService() {
                         }
                     }
                     if (stopRequested) break
+                    if (!reconnectRequested) {
+                        VpnState.lastError.value = "Koneksi terputus"
+                        retryNote = "Koneksi terputus"
+                    }
                     LogBus.add(if (reconnectRequested) "Menghubungkan ulang…" else "Koneksi terputus")
                 } catch (ex: InterruptedException) {
                     break
@@ -242,7 +252,12 @@ class LinVpnService : VpnService() {
                     break
                 } catch (ex: Throwable) {
                     if (stopRequested) break
-                    LogBus.add("Gagal: ${ex.message ?: ex.javaClass.simpleName}")
+                    val msg = ex.message ?: ex.javaClass.simpleName
+                    VpnState.lastError.value = msg
+                    retryNote = msg
+                    LogBus.add("Gagal terhubung: $msg")
+                    // Logo notifikasi langsung berubah jadi gagal, walau akan mencoba lagi.
+                    updateNotification(force = true)
                 } finally {
                     try {
                         e?.stop()
@@ -255,14 +270,20 @@ class LinVpnService : VpnService() {
                 reconnectRequested = false
                 if (!forced) {
                     failures++
-                    if (!st.autoReconnect) break
+                    if (!st.autoReconnect) {
+                        finalFailure = VpnState.lastError.value.ifBlank { "Gagal terhubung" }
+                        break
+                    }
                     if (st.maxRetries > 0 && failures >= st.maxRetries) {
                         LogBus.add("Batas percobaan tercapai ($failures)")
+                        finalFailure = VpnState.lastError.value.ifBlank { "Gagal terhubung" }
                         break
                     }
                     // Jeda bertahap: delay, 2x, 3x ... maksimal 30 detik
                     val wait = (st.retryDelaySec.coerceAtLeast(1) * failures).coerceAtMost(30)
                     LogBus.add("Mencoba lagi dalam ${wait}s (percobaan $failures)")
+                    VpnState.status.value = Status.RECONNECTING
+                    updateNotification(force = true)
                     try {
                         signal.poll(wait.toLong(), TimeUnit.SECONDS)
                     } catch (_: InterruptedException) {
@@ -276,8 +297,8 @@ class LinVpnService : VpnService() {
     }
 
     private fun createEngine(profile: Profile, st: AppSettings, port: Int): Engine = when (profile.type) {
-        ProfileType.SSH_PAYLOAD, ProfileType.SSH_TLS, ProfileType.SSH_SLOWDNS -> SshEngine(this, profile, st, port)
-        ProfileType.V2RAY, ProfileType.V2RAY_SLOWDNS -> V2rayEngine(this, profile, port)
+        ProfileType.SSH_PAYLOAD, ProfileType.SSH_TLS -> SshEngine(this, profile, st, port)
+        ProfileType.V2RAY -> V2rayEngine(this, profile, port)
     }
 
     private fun teardown() {
@@ -296,9 +317,57 @@ class LinVpnService : VpnService() {
         } catch (_: Exception) {
         }
         wakeLock = null
-        LogBus.add("Terputus")
-        VpnState.reset()
+        val fail = finalFailure
+        if (fail != null && !stopRequested) {
+            LogBus.add("Terputus — gagal terhubung")
+            val name = VpnState.profileName.value
+            VpnState.reset()
+            VpnState.profileName.value = name
+            VpnState.lastError.value = fail
+            VpnState.status.value = Status.FAILED
+            showFailedNotification(fail)
+        } else {
+            LogBus.add("Terputus")
+            VpnState.reset()
+        }
         finishService()
+    }
+
+    /** Kegagalan sebelum worker jalan: status FAILED + notifikasi berlogo gagal. */
+    private fun failFinal(msg: String) {
+        LogBus.add("Gagal terhubung: $msg")
+        VpnState.reset()
+        VpnState.lastError.value = msg
+        VpnState.status.value = Status.FAILED
+        showFailedNotification(msg)
+        finishService()
+    }
+
+    private fun showFailedNotification(msg: String) {
+        try {
+            val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), flags)
+            val name = VpnState.profileName.value
+            val n = NotificationCompat.Builder(this, LinApp.CHANNEL_VPN)
+                .setSmallIcon(R.drawable.ic_stat_failed)
+                .setContentTitle(if (name.isBlank()) "Lin Vpn · Gagal terhubung" else "Lin Vpn · $name · Gagal")
+                .setContentText(msg)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(msg))
+                .setAutoCancel(true)
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setCategory(NotificationCompat.CATEGORY_ERROR)
+                .setContentIntent(open)
+                .build()
+            getSystemService(android.app.NotificationManager::class.java).notify(NOTIF_FAILED_ID, n)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun cancelFailedNotification() {
+        try {
+            getSystemService(android.app.NotificationManager::class.java).cancel(NOTIF_FAILED_ID)
+        } catch (_: Exception) {
+        }
     }
 
     // ---- VPN interface + tun2socks ---------------------------------------------------------
@@ -425,8 +494,14 @@ class LinVpnService : VpnService() {
             this, 2, Intent(this, LinVpnService::class.java).setAction(ACTION_RECONNECT), flags
         )
         val name = VpnState.profileName.value
+        // Logo notifikasi mengikuti status: centang = terhubung, panah = menghubungkan, silang = gagal.
+        val icon = when {
+            status == Status.FAILED || (status == Status.RECONNECTING && retryNote.isNotBlank()) -> R.drawable.ic_stat_failed
+            status == Status.CONNECTED -> R.drawable.ic_stat_connected
+            else -> R.drawable.ic_stat_connecting
+        }
         val b = NotificationCompat.Builder(this, LinApp.CHANNEL_VPN)
-            .setSmallIcon(R.drawable.ic_stat_vpn)
+            .setSmallIcon(icon)
             .setContentTitle(if (name.isBlank()) "Lin Vpn" else "Lin Vpn · $name")
             .setContentText(text)
             .setOngoing(true)
@@ -445,23 +520,26 @@ class LinVpnService : VpnService() {
         return b.build()
     }
 
-    private fun updateNotification() {
+    private fun updateNotification(force: Boolean = false) {
         val status = VpnState.status.value
         val text = when (status) {
             Status.CONNECTED -> {
                 if (Store.settings.value.showSpeedNotif) {
                     val s = VpnState.speed.value
-                    "↓ ${fmt(s.down)}   ↑ ${fmt(s.up)}"
+                    "Terhubung · ↓ ${fmt(s.down)}   ↑ ${fmt(s.up)}"
                 } else {
                     "Terhubung"
                 }
             }
-            Status.RECONNECTING -> "Menghubungkan ulang…"
+            Status.RECONNECTING ->
+                if (retryNote.isNotBlank()) "Gagal — mencoba lagi…" else "Menghubungkan ulang…"
             Status.DISCONNECTING -> "Memutuskan…"
+            Status.FAILED -> "Gagal terhubung"
             else -> "Menghubungkan…"
         }
-        if (text == lastNotifText && status != Status.CONNECTED) return
-        lastNotifText = text
+        val key = "$status|$text|${retryNote.isNotBlank()}"
+        if (!force && key == lastNotifKey && status != Status.CONNECTED) return
+        lastNotifKey = key
         try {
             getSystemService(android.app.NotificationManager::class.java).notify(NOTIF_ID, buildNotification(text, status))
         } catch (_: Exception) {
@@ -557,7 +635,7 @@ class LinVpnService : VpnService() {
         netCallback = null
     }
 
-    private fun logHeader() {
+    private fun logHeader(profile: Profile) {
         val ver = try {
             packageManager.getPackageInfo(packageName, 0).versionName
         } catch (_: Exception) {
@@ -566,6 +644,6 @@ class LinVpnService : VpnService() {
         LogBus.add("Lin Vpn v$ver")
         LogBus.add("Berjalan di ${Build.MANUFACTURER} (${Build.DEVICE})")
         LogBus.add("Android ${Build.VERSION.RELEASE} API-${Build.VERSION.SDK_INT} (${Build.SUPPORTED_ABIS.firstOrNull() ?: "?"})")
-        LogBus.add("Memulai Profiles…")
+        LogBus.add("Profil: ${profile.name} · ${profile.type.label}")
     }
 }

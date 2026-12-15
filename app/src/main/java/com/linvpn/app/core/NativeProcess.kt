@@ -4,7 +4,7 @@ import android.os.Build
 import java.io.File
 import java.io.FileInputStream
 
-/** Menjalankan binary native (dnstt, xray, ...) sebagai proses anak dan meneruskan lognya. */
+/** Menjalankan binary native (xray) sebagai proses anak dan meneruskan lognya. */
 class NativeProcess(
     private val tag: String,
     private val cmd: List<String>,
@@ -12,6 +12,10 @@ class NativeProcess(
     private val keep: (String) -> Boolean = { true }
 ) {
     private var proc: Process? = null
+    private val tailBuf = java.util.Collections.synchronizedList(mutableListOf<String>())
+
+    /** Baris log terakhir proses (untuk pesan error yang jelas). */
+    fun tail(n: Int = 3): String = synchronized(tailBuf) { tailBuf.takeLast(n).joinToString(" · ") }
 
     fun start() {
         val pb = ProcessBuilder(cmd).redirectErrorStream(true)
@@ -20,7 +24,10 @@ class NativeProcess(
         proc = p
         Thread({
             try {
-                p.inputStream.bufferedReader().forEachLine { if (keep(it)) LogBus.add("[$tag] $it") }
+                p.inputStream.bufferedReader().forEachLine { line ->
+                    if (line.isNotBlank()) synchronized(tailBuf) { tailBuf.add(line.trim()); while (tailBuf.size > 20) tailBuf.removeAt(0) }
+                    if (keep(line)) LogBus.add("[$tag] $line")
+                }
             } catch (_: Exception) {
             }
         }, "$tag-log").apply { isDaemon = true }.start()
@@ -49,7 +56,7 @@ class NativeProcess(
     }
 
     companion object {
-        private val names = listOf("libdnstt.so", "libvaydns.so", "libxray.so")
+        private val names = listOf("libxray.so", "libdnstt.so", "libvaydns.so") // dnstt/vaydns: sisa versi lama
 
         /** Membunuh proses sisa (mis. setelah aplikasi di-kill) yang masih memegang port. */
         fun killStale() {

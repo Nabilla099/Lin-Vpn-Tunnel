@@ -2,7 +2,7 @@ package com.linvpn.app.core
 
 import kotlinx.coroutines.flow.MutableStateFlow
 
-enum class Status { IDLE, CONNECTING, CONNECTED, RECONNECTING, DISCONNECTING }
+enum class Status { IDLE, CONNECTING, CONNECTED, RECONNECTING, DISCONNECTING, FAILED }
 
 data class Speed(
     val down: Long = 0,
@@ -24,6 +24,8 @@ object VpnState {
     val banner = MutableStateFlow("")
     val bannerPopup = MutableStateFlow(false)
     val profileName = MutableStateFlow("")
+    /** Pesan kegagalan terakhir (untuk ikon/notif gagal + kartu di Beranda). */
+    val lastError = MutableStateFlow("")
     val socksPort = MutableStateFlow(0)
 
     fun reset() {
@@ -31,5 +33,6 @@ object VpnState {
         speed.value = Speed()
         connectedAt.value = 0L
         socksPort.value = 0
+        lastError.value = ""
     }
 }

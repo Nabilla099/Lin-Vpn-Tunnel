@@ -259,6 +259,8 @@ class Socks5Server(
         private var channel: ChannelDirectTCPIP? = null
         private var chOut: OutputStream? = null
         private var disabledUntil = 0L
+        @Volatile private var loggedOk = false
+        @Volatile private var loggedFail = false
 
         fun forward(relay: DatagramSocket, pkt: DatagramPacket) {
             if (System.currentTimeMillis() < disabledUntil) return
@@ -334,10 +336,10 @@ class Socks5Server(
                 val t = Thread({ readLoop(rin, ch) }, "udpgw")
                 t.isDaemon = true
                 t.start()
-                LogBus.add("UDPGW aktif (127.0.0.1:$udpgwPort)")
+                if (!loggedOk) { loggedOk = true; LogBus.add("UDPGW aktif (port server $udpgwPort)") }
             } catch (e: Exception) {
                 disabledUntil = System.currentTimeMillis() + 60000
-                LogBus.add("UDPGW tidak tersedia di server; UDP dinonaktifkan sementara")
+                if (!loggedFail) { loggedFail = true; LogBus.add("UDPGW tidak tersedia di server; UDP dinonaktifkan sementara") }
                 throw e
             }
         }

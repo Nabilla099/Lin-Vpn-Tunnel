@@ -23,17 +23,35 @@ object V2rayConfig {
     }
 
     /** Teks bisa berupa tautan atau JSON lengkap. Hasil: (nama, konfigurasi JSON). */
-    fun importText(text: String): Pair<String, String>? {
+    fun importText(text: String): Pair<String, String>? = importLinks(text).firstOrNull()
+
+    /**
+     * Impor BANYAK tautan sekaligus (satu per baris, boleh tercampur teks lain):
+     * vmess:// vless:// trojan:// ss:// — juga JSON lengkap dan base64 berisi daftar tautan
+     * (format langganan/subscription yang umum). Hasil daftar (nama, konfigurasi JSON).
+     */
+    fun importLinks(text: String): List<Pair<String, String>> {
         val t = text.trim()
         if (t.startsWith("{")) {
             return try {
                 JSONObject(t)
-                "V2Ray" to JSONObject(t).toString(2)
+                listOf("V2Ray" to JSONObject(t).toString(2))
             } catch (e: Exception) {
-                null
+                emptyList()
             }
         }
-        return importLink(t.lineSequence().first().trim())
+        val out = mutableListOf<Pair<String, String>>()
+        fun scan(src: String) {
+            for (m in Regex("""(vmess|vless|trojan|ss)://\S+""", RegexOption.IGNORE_CASE).findAll(src)) {
+                importLink(m.value.trim().trimEnd(',', ';'))?.let { out.add(it) }
+            }
+        }
+        scan(t)
+        if (out.isEmpty() && t.length > 40 && !t.contains("://")) {
+            // Mungkin base64 subscription: dekode lalu pindai lagi.
+            runCatching { scan(b64(t.replace("\n", "").replace("\r", ""))) }
+        }
+        return out
     }
 
     fun importLink(link: String): Pair<String, String>? = try {
@@ -48,8 +66,8 @@ object V2rayConfig {
         null
     }
 
-    /** Menyiapkan konfigurasi akhir: inbound SOCKS lokal, dan opsional alihkan server ke SlowDNS lokal. */
-    fun prepare(json: String, socksPort: Int, override: Pair<String, Int>?): String {
+    /** Menyiapkan konfigurasi akhir: inbound SOCKS lokal + sniffing, aturan geo dibuang. */
+    fun prepare(json: String, socksPort: Int): String {
         val root = JSONObject(json)
         val inbound = JSONObject()
             .put("tag", "socks-in")
@@ -57,50 +75,37 @@ object V2rayConfig {
             .put("port", socksPort)
             .put("protocol", "socks")
             .put("settings", JSONObject().put("auth", "noauth").put("udp", true).put("ip", "127.0.0.1"))
+            .put(
+                "sniffing", JSONObject().put("enabled", true)
+                    .put("destOverride", JSONArray(listOf("http", "tls", "quic")))
+                    .put("routeOnly", false)
+            )
         root.put("inbounds", JSONArray().put(inbound))
-        if (!root.has("log")) root.put("log", JSONObject().put("loglevel", "warning"))
+        root.put("log", JSONObject().put("loglevel", "warning"))
         val outs = root.optJSONArray("outbounds")
             ?: throw IllegalArgumentException("Konfigurasi tidak memiliki 'outbounds'")
-        if (override != null) patchServer(outs, override)
+        if ((0 until outs.length()).none { outs.getJSONObject(it).optString("protocol") in proxyProtocols })
+            throw IllegalArgumentException("Tidak ada outbound vmess/vless/trojan/shadowsocks")
+        stripGeoRules(root)
         return root.toString()
     }
 
-    private fun patchServer(outs: JSONArray, ov: Pair<String, Int>) {
-        for (i in 0 until outs.length()) {
-            val ob = outs.getJSONObject(i)
-            if (ob.optString("protocol") !in proxyProtocols) continue
-            val settings = ob.optJSONObject("settings") ?: continue
-            val arr = settings.optJSONArray("vnext") ?: settings.optJSONArray("servers")
-            val orig: String
-            if (arr != null && arr.length() > 0) {
-                val srv = arr.getJSONObject(0)
-                orig = srv.optString("address")
-                srv.put("address", ov.first)
-                srv.put("port", ov.second)
-            } else if (settings.has("address")) {
-                orig = settings.optString("address")
-                settings.put("address", ov.first)
-                settings.put("port", ov.second)
-            } else {
-                continue
-            }
-            fillServerName(ob, orig)
-            return
+    /** Berkas geoip/geosite tidak disertakan (ukuran kecil): aturan yang memakainya membuat Xray gagal start, jadi dibuang. */
+    private fun stripGeoRules(root: JSONObject) {
+        val routing = root.optJSONObject("routing") ?: return
+        val rules = routing.optJSONArray("rules") ?: return
+        val kept = JSONArray()
+        var dropped = 0
+        for (i in 0 until rules.length()) {
+            val r = rules.optJSONObject(i)
+            val txt = r?.toString().orEmpty()
+            if (txt.contains("geoip:") || txt.contains("geosite:") || txt.contains("\"geoip\"") || txt.contains("\"geosite\"")) dropped++
+            else if (r != null) kept.put(r)
         }
-        throw IllegalArgumentException("Tidak ada outbound proxy yang bisa dialihkan ke SlowDNS")
-    }
-
-    /** Alamat asli dipertahankan sebagai SNI bila belum diisi, supaya TLS tetap benar. */
-    private fun fillServerName(ob: JSONObject, orig: String) {
-        if (orig.isBlank() || orig == "127.0.0.1") return
-        val ss = ob.optJSONObject("streamSettings") ?: return
-        val key = when (ss.optString("security")) {
-            "tls" -> "tlsSettings"
-            "reality" -> "realitySettings"
-            else -> return
+        if (dropped > 0) {
+            routing.put("rules", kept)
+            LogBus.add("Aturan geoip/geosite dibuang ($dropped) — berkas geo tidak disertakan agar APK kecil")
         }
-        val t = ss.optJSONObject(key) ?: JSONObject().also { ss.put(key, it) }
-        if (t.optString("serverName").isBlank()) t.put("serverName", orig)
     }
 
     // ---- Editor formulir ---------------------------------------------------------------------
@@ -208,8 +213,15 @@ object V2rayConfig {
     // ---- Importer -------------------------------------------------------------------------
 
     private fun b64(s: String): String {
-        val t = s.trim().replace('-', '+').replace('_', '/')
+        var t = s.trim().replace('-', '+').replace('_', '/').replace("\n", "").replace("\r", "")
+        while (t.length % 4 != 0) t += "="
         return String(Base64.decode(t, Base64.DEFAULT), Charsets.UTF_8)
+    }
+
+    private fun dec(s: String): String = try {
+        java.net.URLDecoder.decode(s, "UTF-8")
+    } catch (e: Exception) {
+        s
     }
 
     private fun wrap(proxy: JSONObject): String = JSONObject()
@@ -242,7 +254,10 @@ object V2rayConfig {
                 if (host.isNotEmpty()) ws.put("headers", JSONObject().put("Host", host))
                 ss.put("wsSettings", ws)
             }
-            "grpc" -> ss.put("grpcSettings", JSONObject().put("serviceName", path))
+            "grpc" -> ss.put("grpcSettings", JSONObject().put("serviceName", path).apply {
+                    extra["authority"]?.takeIf { it.isNotEmpty() }?.let { put("authority", it) }
+                    if (extra["mode"] == "multi") put("multiMode", true)
+                })
             "httpupgrade" -> ss.put("httpupgradeSettings", JSONObject().put("path", p).put("host", host))
             "xhttp" -> ss.put("xhttpSettings", JSONObject().put("path", p).put("host", host))
             "http" -> ss.put(
@@ -260,7 +275,7 @@ object V2rayConfig {
             "tls" -> {
                 val tls = JSONObject()
                     .put("serverName", sni.ifEmpty { host.ifEmpty { address } })
-                    .put("allowInsecure", false)
+                    .put("allowInsecure", extra["allowInsecure"] == "1" || extra["allowInsecure"] == "true" || extra["insecure"] == "1")
                 if (alpn.isNotEmpty()) tls.put("alpn", JSONArray(alpn.split(',')))
                 if (fp.isNotEmpty()) tls.put("fingerprint", fp)
                 ss.put("security", "tls").put("tlsSettings", tls)
@@ -301,7 +316,7 @@ object V2rayConfig {
                 stream(
                     j.optString("net"), j.optString("tls"), j.optString("host"), j.optString("path"),
                     j.optString("sni"), j.optString("alpn"), j.optString("fp"), j.optString("type"),
-                    emptyMap(), add
+                    mapOf("allowInsecure" to j.optString("allowInsecure")), add
                 )
             )
         return j.optString("ps", "vmess").ifEmpty { "vmess" } to wrap(ob)
@@ -336,7 +351,7 @@ object V2rayConfig {
                     q["sni"] ?: "", q["alpn"] ?: "", q["fp"] ?: "", q["headerType"] ?: "", q, host
                 )
             )
-        return (u.fragment ?: "vless") to wrap(ob)
+        return dec(u.fragment ?: "vless").ifBlank { "vless" } to wrap(ob)
     }
 
     private fun trojan(link: String): Pair<String, String> {
@@ -356,11 +371,11 @@ object V2rayConfig {
                     q["sni"] ?: "", q["alpn"] ?: "", q["fp"] ?: "", q["headerType"] ?: "", q, host
                 )
             )
-        return (u.fragment ?: "trojan") to wrap(ob)
+        return dec(u.fragment ?: "trojan").ifBlank { "trojan" } to wrap(ob)
     }
 
     private fun shadowsocks(link: String): Pair<String, String> {
-        val name = link.substringAfter('#', "ss")
+        val name = dec(link.substringAfter('#', "ss")).ifBlank { "ss" }
         val body = link.substring(5).substringBefore('#')
         val (userInfo, hostPort) = if (body.contains('@')) {
             body.substringBeforeLast('@') to body.substringAfterLast('@')
@@ -368,9 +383,10 @@ object V2rayConfig {
             val d = b64(body)
             d.substringBeforeLast('@') to d.substringAfterLast('@')
         }
-        val creds = if (userInfo.contains(':')) userInfo else b64(userInfo)
-        val host = hostPort.substringBeforeLast(':')
-        val port = hostPort.substringAfterLast(':').substringBefore('/').substringBefore('?').toInt()
+        val creds = if (userInfo.contains(':')) dec(userInfo) else b64(dec(userInfo))
+        val hp = hostPort.substringBefore('/').substringBefore('?')
+        val host = hp.substringBeforeLast(':').trim('[', ']')
+        val port = hp.substringAfterLast(':').toInt()
         val server = JSONObject()
             .put("address", host).put("port", port)
             .put("method", creds.substringBefore(':')).put("password", creds.substringAfter(':'))

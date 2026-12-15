@@ -97,7 +97,7 @@ fun HomeScreen(
     val profiles by Store.profiles.collectAsState()
     val settings by Store.settings.collectAsState()
     val selected = profiles.firstOrNull { it.id == settings.lastProfileId } ?: profiles.firstOrNull()
-    val busy = status != Status.IDLE
+    val busy = status != Status.IDLE && status != Status.FAILED
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 720.dp
@@ -111,6 +111,7 @@ fun HomeScreen(
                     Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
                         Header()
                         ConnectArea(status, selected, onConnect, onDisconnect, onGoProfiles)
+                        ErrorCard()
                         ProfilePicker(profiles, selected, busy, onGoProfiles)
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -129,6 +130,7 @@ fun HomeScreen(
                 ) {
                     Header()
                     ConnectArea(status, selected, onConnect, onDisconnect, onGoProfiles)
+                    ErrorCard()
                     ProfilePicker(profiles, selected, busy, onGoProfiles)
                     SpeedCard(status)
                     ActionRow(status, onReconnect)
@@ -144,7 +146,41 @@ fun HomeScreen(
 
 @Composable
 private fun Header() {
-    Text("Lin Vpn", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+    val status by VpnState.status.collectAsState()
+    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text("Lin Vpn", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+        Text(
+            "SSH · V2Ray — ringan & cepat",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        val (chip, chipColor) = when (status) {
+            Status.CONNECTED -> "● TERHUBUNG" to ConnectedGreen
+            Status.CONNECTING, Status.RECONNECTING -> "● MENGHUBUNGKAN" to MaterialTheme.colorScheme.primary
+            Status.FAILED -> "● GAGAL TERHUBUNG" to MaterialTheme.colorScheme.error
+            Status.DISCONNECTING -> "● MEMUTUSKAN" to MaterialTheme.colorScheme.primary
+            Status.IDLE -> "○ TERPUTUS" to MaterialTheme.colorScheme.onSurfaceVariant
+        }
+        Text(chip, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = chipColor)
+    }
+}
+
+@Composable
+private fun ErrorCard() {
+    val status by VpnState.status.collectAsState()
+    val err by VpnState.lastError.collectAsState()
+    if (status != Status.FAILED || err.isBlank()) return
+    Card(
+        Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Gagal terhubung", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onErrorContainer)
+            Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer)
+            Text("Ketuk tombol daya untuk mencoba lagi, atau periksa profil di tab Profil dan detailnya di tab Log.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer)
+        }
+    }
 }
 
 private fun statusLabel(s: Status) = when (s) {
@@ -153,6 +189,7 @@ private fun statusLabel(s: Status) = when (s) {
     Status.CONNECTED -> "Terhubung"
     Status.RECONNECTING -> "Menghubungkan ulang…"
     Status.DISCONNECTING -> "Memutuskan…"
+    Status.FAILED -> "Gagal terhubung"
 }
 
 @Composable
@@ -174,9 +211,9 @@ private fun ConnectArea(
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         PowerButton(status) {
             when {
-                status != Status.IDLE -> onDisconnect()
-                selected != null -> onConnect(selected.id)
-                else -> onGoProfiles()
+                status == Status.IDLE || status == Status.FAILED ->
+                    if (selected != null) onConnect(selected.id) else onGoProfiles()
+                else -> onDisconnect()
             }
         }
         Text(statusLabel(status), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
@@ -187,7 +224,7 @@ private fun ConnectArea(
                 fontFamily = FontFamily.Monospace,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-        } else if (status == Status.IDLE && selected == null) {
+        } else if ((status == Status.IDLE || status == Status.FAILED) && selected == null) {
             Text("Buat profil dulu di tab Profil", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
@@ -201,9 +238,11 @@ private fun PowerButton(status: Status, onClick: () -> Unit) {
     val connected = status == Status.CONNECTED
     val working = status == Status.CONNECTING || status == Status.RECONNECTING || status == Status.DISCONNECTING
 
+    val failed = status == Status.FAILED
     val accent by animateColorAsState(
         when {
             connected -> ConnectedGreen
+            failed -> cs.error
             working -> cs.primary
             else -> cs.outline
         },
@@ -212,6 +251,7 @@ private fun PowerButton(status: Status, onClick: () -> Unit) {
     val iconColor by animateColorAsState(
         when {
             connected -> Color.White
+            failed -> cs.error
             working -> cs.primary
             else -> cs.onSurfaceVariant
         },
@@ -242,6 +282,7 @@ private fun PowerButton(status: Status, onClick: () -> Unit) {
     }
     val label = when (status) {
         Status.IDLE -> "Hubungkan"
+        Status.FAILED -> "Coba lagi"
         Status.CONNECTED -> "Putuskan"
         else -> "Batalkan"
     }
@@ -414,7 +455,7 @@ private fun Spark(sp: Speed) {
 
 @Composable
 private fun ActionRow(status: Status, onReconnect: () -> Unit) {
-    if (status == Status.IDLE) return
+    if (status == Status.IDLE || status == Status.FAILED) return
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
         TextButton(onClick = onReconnect, enabled = status != Status.DISCONNECTING) {
             Icon(Icons.Default.Refresh, contentDescription = null)
@@ -486,13 +527,15 @@ private fun BannerCard() {
     var expanded by remember { mutableStateOf(false) }
     if (banner.isBlank()) return
     SectionCard("Pesan dari server") {
-        Text(
-            banner,
-            style = MaterialTheme.typography.bodySmall,
-            fontFamily = FontFamily.Monospace,
-            maxLines = if (expanded) Int.MAX_VALUE else 6,
-            modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded }
-        )
+        Box(Modifier.fillMaxWidth().clickable { expanded = !expanded }) {
+            if (expanded) HtmlText(banner, Modifier.fillMaxWidth())
+            else Text(
+                com.linvpn.app.core.Banner.clean(banner),
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 6,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
         Text(
             if (expanded) "Ketuk untuk menciutkan" else "Ketuk untuk membuka semua",
             style = MaterialTheme.typography.labelSmall,

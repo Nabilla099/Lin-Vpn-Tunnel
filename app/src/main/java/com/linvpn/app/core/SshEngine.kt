@@ -12,7 +12,7 @@ import com.linvpn.app.data.Profile
 import com.linvpn.app.data.ProfileType
 import java.io.IOException
 
-/** SSH (core SSH-2): payload/WebSocket, TLS, SlowDNS. Menyediakan SOCKS5 lokal lewat direct-tcpip. */
+/** SSH (core SSH-2): payload/WebSocket atau TLS. Menyediakan SOCKS5 lokal lewat direct-tcpip. */
 class SshEngine(
     private val ctx: Context,
     private val profile: Profile,
@@ -24,46 +24,30 @@ class SshEngine(
     private var session: Session? = null
     private var proxy: Proxy? = null
     private var socks: Socks5Server? = null
-    private var dns: SlowDnsClient? = null
 
     @Volatile
     private var aborted = false
 
     override fun start() {
         val timeoutMs = st.connectTimeoutSec.coerceIn(5, 180) * 1000
-        if (profile.type == ProfileType.SSH_SLOWDNS) {
-            startViaSlowDns(timeoutMs)
-        } else {
-            val viaProxy = profile.proxyHost.isNotBlank() && profile.proxyPort > 0
-            val cfg = TunnelProxy.Config(
-                connectHost = if (viaProxy) profile.proxyHost.trim() else profile.host.trim(),
-                connectPort = if (viaProxy) profile.proxyPort else profile.port,
-                targetHost = profile.host.trim(),
-                targetPort = profile.port,
-                tls = profile.type == ProfileType.SSH_TLS,
-                sni = profile.sni.trim(),
-                payload = profile.payload
-            )
-            connectSsh(TunnelProxy(cfg), profile.host.trim(), profile.port, timeoutMs)
-        }
+        val viaProxy = profile.proxyHost.isNotBlank() && profile.proxyPort > 0
+        val cfg = TunnelProxy.Config(
+            connectHost = if (viaProxy) profile.proxyHost.trim() else profile.host.trim(),
+            connectPort = if (viaProxy) profile.proxyPort else profile.port,
+            targetHost = profile.host.trim(),
+            targetPort = profile.port,
+            tls = profile.type == ProfileType.SSH_TLS,
+            sni = profile.sni.trim(),
+            payload = profile.payload
+        )
+        connectSsh(TunnelProxy(cfg), profile.host.trim(), profile.port, timeoutMs)
         if (aborted) throw IOException("Dibatalkan")
 
         val gw = if (st.udpgw) st.udpgwPort else 0
-        val openMs = if (profile.type == ProfileType.SSH_SLOWDNS) 60_000 else timeoutMs.coerceAtMost(20000)
-        val server = Socks5Server(socksPort, { session }, gw, openMs)
+        val server = Socks5Server(socksPort, { session }, gw, timeoutMs.coerceAtMost(20000))
         server.start()
         socks = server
-        LogBus.add("Mesin SOCKS aktif: BadVPN" + if (gw > 0) " (UDPGW :$gw)" else " (UDP nonaktif)")
-    }
-
-    private fun startViaSlowDns(timeoutMs: Int) {
-        SlowDnsRunner.run(
-            ctx, profile, { aborted }, { dns = it }
-        ) { c, sec ->
-            // Jabat tangan Noise (~15 dtk, bisa diulang) + pertukaran kunci SSH lewat MTU kecil
-            // butuh waktu; pakai batas yang longgar, bukan connectTimeout biasa.
-            connectSsh(null, "127.0.0.1", c.port, maxOf(timeoutMs, sec * 1000))
-        }
+        LogBus.add("SOCKS lokal aktif di 127.0.0.1:$socksPort" + if (gw > 0) " · UDPGW :$gw" else " · UDP nonaktif")
     }
 
     private fun connectSsh(px: Proxy?, host: String, port: Int, timeoutMs: Int) {
@@ -85,17 +69,15 @@ class SshEngine(
         // Android (terutama versi lama) tidak punya EC/XDH di JCE -> prioritaskan algoritma DH + RSA + AES
         // yang pasti tersedia; algoritma bawaan library tetap ada di urutan belakang sebagai cadangan.
         if (px == null && profile.host.isNotBlank()) s.hostKeyAlias = profile.host.trim()
-        val slow = profile.type == ProfileType.SSH_SLOWDNS
-        androidSafe(s, slow)
+        androidSafe(s)
         // Algoritma lawas harus dinyalakan manual.
         if (st.legacySsh) enableLegacy(s)
-        if (st.compression || slow) {
+        if (st.compression) {
             s.setConfig("compression.s2c", "zlib@openssh.com,zlib,none")
             s.setConfig("compression.c2s", "zlib@openssh.com,zlib,none")
         }
-        // Lewat DNS satu balasan bisa tertunda puluhan detik saat antrean penuh: jangan cepat dianggap putus.
-        s.serverAliveInterval = (if (slow) maxOf(st.keepAliveSec, 30) else st.keepAliveSec).coerceIn(5, 300) * 1000
-        s.serverAliveCountMax = if (slow) 10 else 4
+        s.serverAliveInterval = st.keepAliveSec.coerceIn(5, 300) * 1000
+        s.serverAliveCountMax = 4
         s.setDaemonThread(true)
         if (px != null) {
             s.setProxy(px)
@@ -107,9 +89,7 @@ class SshEngine(
             s.connect(timeoutMs)
         } catch (e: JSchException) {
             session = null
-            val msg = friendly(e)
-            if (msg.startsWith("Login SSH gagal")) throw SlowDnsRunner.Fatal(msg, e)
-            throw IOException(msg, e)
+            throw IOException(friendly(e), e)
         }
         if (aborted) {
             s.disconnect()
@@ -118,18 +98,16 @@ class SshEngine(
         LogBus.add("SSH terhubung · ${s.serverVersion}")
     }
 
-    private fun androidSafe(s: Session, slow: Boolean = false) {
+    private fun androidSafe(s: Session) {
         fun front(key: String, first: String) {
             val base = JSch.getConfig(key) ?: ""
             val head = first.split(',')
             val rest = base.split(',').filter { it.isNotBlank() && it !in head }
             s.setConfig(key, (head + rest).joinToString(","))
         }
-        // group14 punya satu putaran lebih sedikit daripada group-exchange: penting di terowongan DNS yang lambat.
         front(
             "kex",
-            if (slow) "diffie-hellman-group14-sha256,diffie-hellman-group16-sha512,diffie-hellman-group-exchange-sha256,diffie-hellman-group18-sha512"
-            else "diffie-hellman-group-exchange-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group14-sha256"
+            "diffie-hellman-group-exchange-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group14-sha256"
         )
         front("server_host_key", "rsa-sha2-512,rsa-sha2-256,ssh-rsa")
         front("cipher.s2c", "aes128-ctr,aes192-ctr,aes256-ctr,aes128-gcm@openssh.com,aes256-gcm@openssh.com")
@@ -154,7 +132,9 @@ class SshEngine(
 
     private fun onBanner(text: String) {
         if (text.isBlank()) return
-        LogBus.add(text.trim())
+        // Log: teks bersih tanpa HTML mentah. Popup/kartu: HTML asli agar warna server tampil.
+        val clean = Banner.clean(text)
+        if (clean.isNotBlank()) LogBus.add("Pesan server:\n$clean")
         VpnState.banner.value = text.trim()
         if (com.linvpn.app.data.Store.settings.value.showBanner) VpnState.bannerPopup.value = true
     }
@@ -165,8 +145,7 @@ class SshEngine(
             m.contains("Auth fail", true) || m.contains("Auth cancel", true) ->
                 "Login SSH gagal: username/password salah atau akun kedaluwarsa"
             m.contains("timeout", true) || m.contains("timed out", true) ->
-                if (profile.type == ProfileType.SSH_SLOWDNS) "Waktu koneksi habis ($m): terowongan SlowDNS terlalu lambat atau server tidak menjawab"
-                else "Waktu koneksi habis ($m)"
+                "Waktu koneksi habis ($m) — periksa host/port/payload dan jaringan"
             m.contains("Algorithm negotiation fail", true) ->
                 "Server hanya menawarkan algoritma SSH lawas. Aktifkan \"Algoritma SSH lawas\" di Pengaturan bila server ini tepercaya"
             m.contains("Connection refused", true) -> "Koneksi ditolak server"
@@ -176,7 +155,7 @@ class SshEngine(
     }
 
     override fun isAlive(): Boolean =
-        session?.isConnected == true && socks?.running == true && (dns?.isAlive() ?: true)
+        session?.isConnected == true && socks?.running == true
 
     override fun stop() {
         aborted = true
@@ -191,8 +170,6 @@ class SshEngine(
         } catch (_: Exception) {
         }
         session = null
-        dns?.stop()
-        dns = null
     }
 
     /** Menangkap banner (SSH_MSG_USERAUTH_BANNER) lewat showMessage dan menjawab login. */

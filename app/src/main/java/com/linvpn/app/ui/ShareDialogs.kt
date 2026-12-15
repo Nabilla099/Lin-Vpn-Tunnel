@@ -63,15 +63,26 @@ fun ExportDialog(profiles: List<Profile>, onDismiss: () -> Unit) {
     var blockRoot by remember { mutableStateOf(false) }
     var lock by remember { mutableStateOf(false) }
     var pending by remember { mutableStateOf<ByteArray?>(null) }
+    var building by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
-    fun build(): ByteArray? = try {
-        ProfileShare.encode(
-            exportable,
-            ShareOptions(password, days.toIntOrNull()?.coerceIn(0, 3650) ?: 0, note, blockRoot, lock)
-        )
-    } catch (e: Exception) {
-        Toast.makeText(ctx, e.message ?: "Gagal membuat berkas", Toast.LENGTH_LONG).show()
-        null
+    // Enkripsi (PBKDF2) di latar supaya layar tidak membeku di HP lama.
+    fun build(onDone: (ByteArray) -> Unit) {
+        if (password.isNotEmpty() && password.length < 6) {
+            Toast.makeText(ctx, "Password minimal 6 karakter", Toast.LENGTH_LONG).show()
+            return
+        }
+        val opts = ShareOptions(password, days.toIntOrNull()?.coerceIn(0, 3650) ?: 0, note, blockRoot, lock)
+        scope.launch {
+            building = true
+            try {
+                onDone(withContext(Dispatchers.IO) { ProfileShare.encode(exportable, opts) })
+            } catch (e: Exception) {
+                Toast.makeText(ctx, e.message ?: "Gagal membuat berkas", Toast.LENGTH_LONG).show()
+            } finally {
+                building = false
+            }
+        }
     }
 
     val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
@@ -97,13 +108,17 @@ fun ExportDialog(profiles: List<Profile>, onDismiss: () -> Unit) {
                     Text("Profil terkunci penyedia tidak bisa diekspor.", color = MaterialTheme.colorScheme.error)
                 } else {
                     Text(
-                        "${exportable.size} profil. Isi berkas terenkripsi, tidak terbaca saat disadap.",
+                        "${exportable.size} profil. Isi berkas terenkripsi AES-256-GCM berlapis " +
+                            "(bukan base64 polos; base64 hanya bungkus tautan) dan diberi peringatan " +
+                            "anti-sniff/dekripsi. Tanpa password hanya menyamarkan; password adalah " +
+                            "perlindungan terkuat.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 OutlinedTextField(
                     value = password, onValueChange = { password = it },
-                    label = { Text("Password (opsional)") }, singleLine = true,
+                    label = { Text("Password (opsional, min. 6 karakter)") }, singleLine = true,
+                    supportingText = { Text("Penerima harus tahu password ini untuk mengimpor") },
                     visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
@@ -129,11 +144,11 @@ fun ExportDialog(profiles: List<Profile>, onDismiss: () -> Unit) {
         },
         confirmButton = {
             Row {
-                TextButton(enabled = exportable.isNotEmpty(), onClick = {
-                    build()?.let { clip.setText(AnnotatedString(ProfileShare.toLink(it))); Toast.makeText(ctx, "Tautan lin-vpn disalin", Toast.LENGTH_SHORT).show() }
-                }) { Text("Salin tautan") }
-                TextButton(enabled = exportable.isNotEmpty(), onClick = {
-                    build()?.let { pending = it; saver.launch("profil.ln") }
+                TextButton(enabled = exportable.isNotEmpty() && !building, onClick = {
+                    build { clip.setText(AnnotatedString(ProfileShare.toLink(it))); Toast.makeText(ctx, "Tautan lin-vpn disalin", Toast.LENGTH_SHORT).show() }
+                }) { Text(if (building) "Membuat…" else "Salin tautan") }
+                TextButton(enabled = exportable.isNotEmpty() && !building, onClick = {
+                    build { pending = it; saver.launch("profil.ln") }
                 }) { Text("Simpan .ln") }
             }
         },
@@ -154,19 +169,26 @@ fun ImportDialog(onDismiss: () -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
     var pending by remember { mutableStateOf<ByteArray?>(null) }
 
+    // Dekripsi (PBKDF2) di latar supaya layar tidak membeku di HP lama.
     fun process(data: ByteArray) {
         pending = data
-        try {
-            val list = ProfileShare.decode(data, password)
-            val n = Store.importList(list)
-            Toast.makeText(ctx, "$n profil diimpor", Toast.LENGTH_SHORT).show()
-            onDismiss()
-        } catch (e: NeedPasswordException) {
-            needPw = true; error = "Berkas dilindungi password, atau formatnya tidak dikenali"
-        } catch (e: WrongPasswordException) {
-            needPw = true; error = "Password salah atau berkas rusak"
-        } catch (e: Exception) {
-            error = "Format tidak dikenali"
+        val pw = password
+        scope.launch {
+            busy = true; error = null
+            try {
+                val list = withContext(Dispatchers.IO) { ProfileShare.decode(data, pw) }
+                val n = Store.importList(list)
+                Toast.makeText(ctx, "$n profil diimpor", Toast.LENGTH_SHORT).show()
+                onDismiss()
+            } catch (e: NeedPasswordException) {
+                needPw = true; error = "Berkas dilindungi password, atau formatnya tidak dikenali"
+            } catch (e: WrongPasswordException) {
+                needPw = true; error = "Password salah atau berkas rusak"
+            } catch (e: Exception) {
+                error = "Format tidak dikenali"
+            } finally {
+                busy = false
+            }
         }
     }
 
@@ -178,10 +200,10 @@ fun ImportDialog(onDismiss: () -> Unit) {
                     val data = withContext(Dispatchers.IO) {
                         ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
                     }
+                    busy = false
                     process(data)
                 } catch (e: Exception) {
                     error = "Gagal membaca berkas"
-                } finally {
                     busy = false
                 }
             }
@@ -193,10 +215,10 @@ fun ImportDialog(onDismiss: () -> Unit) {
             busy = true; error = null
             try {
                 val data = pending.takeIf { needPw } ?: withContext(Dispatchers.IO) { ProfileShare.resolve(text) }
+                busy = false
                 process(data)
             } catch (e: Exception) {
                 error = e.message ?: "Tautan tidak valid"
-            } finally {
                 busy = false
             }
         }

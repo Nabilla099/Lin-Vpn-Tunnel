@@ -80,18 +80,8 @@ object Store {
         return list.size
     }
 
-    fun exportProfiles(): String = json.encodeToString(_profiles.value)
-
-    /** Mengembalikan jumlah profil yang berhasil diimpor, atau -1 bila format salah. */
-    fun importProfiles(text: String): Int {
-        return try {
-            val list = json.decodeFromString<List<Profile>>(migrateLegacy(text))
-            list.forEach { saveProfile(it.copy(id = UUID.randomUUID().toString())) }
-            list.size
-        } catch (e: Exception) {
-            -1
-        }
-    }
+    // Ekspor/impor profil HANYA lewat ProfileShare (terenkripsi + peringatan anti-sniff).
+    // Tidak ada jalur ekspor JSON plaintext.
 
     private fun persistProfiles(l: List<Profile>) {
         _profiles.value = l

@@ -374,7 +374,7 @@ class LinVpnService : VpnService() {
 
     private fun startTun(st: AppSettings, socksPort: Int) {
         val mapDns = st.dnsMode == 0
-        val b = Builder().setSession("Lin Vpn").setMtu(st.mtu.coerceIn(576, 9000))
+        val b = Builder().setSession("Lin Vpn").setMtu(st.mtu.coerceIn(576, 1400))
         b.addAddress(TUN_ADDR, 32)
         if (st.bypassLan) {
             for ((ip, len) in Routes.allExceptLan()) b.addRoute(ip, len)
@@ -407,7 +407,7 @@ class LinVpnService : VpnService() {
 
         val yaml = buildString {
             appendLine("tunnel:")
-            appendLine("  mtu: ${st.mtu.coerceIn(576, 9000)}")
+            appendLine("  mtu: ${st.mtu.coerceIn(576, 1400)}")
             appendLine("  ipv4: $TUN_ADDR")
             if (st.ipv6) appendLine("  ipv6: 'fc00::1'")
             appendLine("socks5:")
@@ -581,15 +581,20 @@ class LinVpnService : VpnService() {
             .build()
         val cb = object : ConnectivityManager.NetworkCallback() {
             @Volatile private var current: Network? = null
+            @Volatile private var seenInitial = false
 
             override fun onAvailable(network: Network) {
-                val old = current
-                if (old == null) {
+                if (!seenInitial) {
+                    // Callback pertama adalah jaringan yang SUDAH ada saat connect
+                    // ditekan, bukan perubahan: jangan putus koneksi yang baru naik.
+                    seenInitial = true
                     current = network
-                    if (VpnState.status.value == Status.CONNECTED || VpnState.status.value == Status.RECONNECTING) {
-                        LogBus.add("Jaringan tersedia, menghubungkan ulang")
-                        trigger()
-                    }
+                    return
+                }
+                if (current == null) {
+                    current = network
+                    LogBus.add("Jaringan tersedia, menghubungkan ulang")
+                    trigger()
                 }
             }
 

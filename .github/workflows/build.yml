@@ -44,7 +44,7 @@ jobs:
         with:
           path: app/src/main/jniLibs
           # Naikkan angka v1 bila ingin memaksa membangun ulang (mis. untuk memperbarui Xray/dnstt).
-          key: natives-v2-sshv2ray-${{ hashFiles('scripts/build-natives.sh') }}
+          key: natives-v3-sshv2ray-${{ hashFiles('scripts/build-natives.sh') }}
 
       - name: Bangun komponen native
         if: steps.cache.outputs.cache-hit != 'true'

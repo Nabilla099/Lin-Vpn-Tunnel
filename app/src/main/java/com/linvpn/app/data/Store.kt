@@ -134,6 +134,7 @@ object Store {
         prefs = ctx.applicationContext.getSharedPreferences("lin_store", Context.MODE_PRIVATE)
         val (profilesText, pFailed) = readStored("profiles_enc", "profiles")
         profilesDecryptFailed = pFailed
+        if (pFailed) LogBus.add("Peringatan: profil tersimpan tidak bisa dibuka (kunci Keystore berubah?). Impor ulang config lewat aplikasi Lin VPN.")
         _profiles.value = runCatching {
             json.decodeFromString<List<Profile>>(migrateLegacy(profilesText ?: "[]"))
         }.getOrDefault(emptyList())

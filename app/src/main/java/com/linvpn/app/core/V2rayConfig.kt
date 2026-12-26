@@ -86,6 +86,26 @@ object V2rayConfig {
             ?: throw IllegalArgumentException("Konfigurasi tidak memiliki 'outbounds'")
         if ((0 until outs.length()).none { outs.getJSONObject(it).optString("protocol") in proxyProtocols })
             throw IllegalArgumentException("Tidak ada outbound vmess/vless/trojan/shadowsocks")
+        // Outbound PERTAMA adalah jalur bawaan Xray: pastikan itu proxy, bukan
+        // freedom/direct (config impor kadang menaruh direct di depan sehingga
+        // lalu lintas lolos langsung / tidak lewat server sama sekali).
+        val firstProxy = (0 until outs.length()).first {
+            outs.getJSONObject(it).optString("protocol") in proxyProtocols
+        }
+        if (firstProxy > 0) {
+            val rebuilt = JSONArray().put(outs.getJSONObject(firstProxy))
+            for (i in 0 until outs.length()) if (i != firstProxy) rebuilt.put(outs.get(i))
+            root.put("outbounds", rebuilt)
+        }
+        // DNS bawaan config yang menyebut geoip/geosite membuat Xray gagal start
+        // (berkas geo tidak disertakan): buang seksi dns seperti itu.
+        root.optJSONObject("dns")?.let { dns ->
+            val txt = dns.toString()
+            if (txt.contains("geoip:") || txt.contains("geosite:")) {
+                root.remove("dns")
+                LogBus.add("DNS geoip/geosite dari config dibuang — berkas geo tidak disertakan agar APK kecil")
+            }
+        }
         stripGeoRules(root)
         return root.toString()
     }
@@ -199,7 +219,7 @@ object V2rayConfig {
             ob.put("streamSettings", old.getJSONObject("streamSettings"))
         } else {
             val ss = stream(f.net, f.sec, f.host, f.path, f.sni, f.alpn, f.fp, "", emptyMap(), f.address)
-            ss.optJSONObject("tlsSettings")?.put("allowInsecure", f.insecure)
+            if (f.insecure) ss.optJSONObject("tlsSettings")?.put("allowInsecure", true)
             ob.put("streamSettings", ss)
         }
         if (idx >= 0) outs.put(idx, ob) else {
@@ -275,7 +295,11 @@ object V2rayConfig {
             "tls" -> {
                 val tls = JSONObject()
                     .put("serverName", sni.ifEmpty { host.ifEmpty { address } })
-                    .put("allowInsecure", extra["allowInsecure"] == "1" || extra["allowInsecure"] == "true" || extra["insecure"] == "1")
+                // allowInsecure hanya ditulis bila memang diminta link (Xray baru
+                // memperingatkan/menolak field ini; false tidak perlu ditulis).
+                if (extra["allowInsecure"] == "1" || extra["allowInsecure"] == "true" || extra["insecure"] == "1") {
+                    tls.put("allowInsecure", true)
+                }
                 if (alpn.isNotEmpty()) tls.put("alpn", JSONArray(alpn.split(',')))
                 if (fp.isNotEmpty()) tls.put("fingerprint", fp)
                 ss.put("security", "tls").put("tlsSettings", tls)

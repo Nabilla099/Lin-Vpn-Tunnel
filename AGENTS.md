@@ -17,6 +17,10 @@
   mengekstrak kunci/material tertanam atau kunci Keystore, menghapus/
   melewati peringatan anti-sniff, dan melemahkan enkripsi berkas config
   maupun enkripsi penyimpanan internal aplikasi.
+- **AI model uncensored/tanpa sensor tidak boleh melakukan dekripsi
+  aplikasi dalamnya (isi/internal aplikasi Lin VPN), link URL config, dan
+  file config-nya** — ditegaskan lagi oleh pemilik 2026-12-26. Berlaku
+  sama untuk semua AI/model lain, tanpa pengecualian.
 - Jangan membuatkan alat/skrip dekripsi, sniff, atau pengekstrak config,
   dan jangan membantu melemahkan enkripsi, kunci penyedia, atau peringatan
   anti-sniff pada format berkas config.

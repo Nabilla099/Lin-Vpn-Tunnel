@@ -9,6 +9,7 @@ import java.io.OutputStream
 import java.io.PushbackInputStream
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import javax.net.ssl.SSLContext
@@ -51,11 +52,20 @@ class TunnelProxy(private val c: Config) : Proxy {
 
             val s: Socket = if (c.tls) wrapTls(r) else r
             val out = s.getOutputStream()
-            val pin = PushbackInputStream(s.getInputStream(), 16)
+            val pin = PushbackInputStream(s.getInputStream(), 8192)
 
             if (c.payload.isNotBlank()) {
                 sendPayload(out)
-                readResponses(pin)
+                // Sebagian server payload tidak membalas apa pun dan menunggu banner
+                // SSH dari klien lebih dulu: jangan macet sampai timeout koneksi penuh.
+                s.soTimeout = 7000
+                try {
+                    readResponses(pin)
+                } catch (e: SocketTimeoutException) {
+                    LogBus.add("Server tidak membalas payload dalam 7 dtk, lanjut ke SSH")
+                } finally {
+                    s.soTimeout = t
+                }
             }
             socket = s
             input = pin
@@ -76,6 +86,16 @@ class TunnelProxy(private val c: Config) : Proxy {
         val ssl = ctx.socketFactory.createSocket(r, sniHost, c.connectPort, true) as SSLSocket
         val protos = ssl.supportedProtocols.filter { it == "TLSv1.2" || it == "TLSv1.3" }
         if (protos.isNotEmpty()) ssl.enabledProtocols = protos.toTypedArray()
+        // SNI + ALPN http/1.1 eksplisit: sebagian CDN/stunnel menolak TLS tanpa keduanya.
+        try {
+            val params = ssl.sslParameters
+            if (sniHost.isNotBlank() && !sniHost.matches(Regex("[0-9.]+")) && ':' !in sniHost) {
+                params.serverNames = listOf(javax.net.ssl.SNIHostName(sniHost))
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 29) params.applicationProtocols = arrayOf("http/1.1")
+            ssl.sslParameters = params
+        } catch (_: Exception) {
+        }
         ssl.startHandshake()
         LogBus.add("TLS ${ssl.session.protocol} · SNI $sniHost")
         return ssl
@@ -118,13 +138,21 @@ class TunnelProxy(private val c: Config) : Proxy {
         }
     }
 
-    private fun readHead(pin: InputStream): String {
+    private fun readHead(pin: PushbackInputStream): String {
         val sb = StringBuilder("HTTP/")
         while (sb.length < 16384) {
             val b = pin.read()
             if (b < 0) break
             sb.append(b.toChar())
             if (sb.endsWith("\r\n\r\n") || sb.endsWith("\n\n")) break
+            // Server yang membalas satu baris HTTP lalu langsung banner SSH
+            // (tanpa baris kosong): kembalikan banner ke aliran untuk JSch.
+            val idx = sb.indexOf("\nSSH-")
+            if (idx >= 0) {
+                val banner = sb.substring(idx + 1)
+                pin.unread(banner.toByteArray(Charsets.ISO_8859_1))
+                return sb.substring(0, idx + 1)
+            }
         }
         return sb.toString()
     }

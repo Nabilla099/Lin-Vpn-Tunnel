@@ -48,6 +48,43 @@ class SshEngine(
         server.start()
         socks = server
         LogBus.add("SOCKS lokal aktif di 127.0.0.1:$socksPort" + if (gw > 0) " · UDPGW :$gw" else " · UDP nonaktif")
+        verifyTunnel()
+    }
+
+    /**
+     * Login SSH berhasil belum berarti internet jalan (direct-tcpip bisa ditolak
+     * server/akun). Uji HTTP nyata lewat SOCKS seperti V2Ray, supaya status
+     * "Terhubung" jujur dan kegagalan terlihat sebabnya di log, bukan diam.
+     */
+    private fun verifyTunnel() {
+        val targets = listOf(
+            "connectivitycheck.gstatic.com" to "/generate_204",
+            "captive.apple.com" to "/hotspot-detect.html",
+            "example.com" to "/"
+        )
+        LogBus.add("Menguji lalu lintas lewat SSH…")
+        val deadline = System.currentTimeMillis() + 25_000
+        var attempt = 0
+        while (!aborted && session?.isConnected == true && System.currentTimeMillis() < deadline) {
+            attempt++
+            for ((host, path) in targets) {
+                if (aborted) break
+                if (NetInfo.probeThroughSocks(socksPort, host, path, 7_000)) {
+                    LogBus.add("SSH terhubung ✓ (uji lalu lintas berhasil)")
+                    return
+                }
+            }
+            if (System.currentTimeMillis() < deadline && !aborted) {
+                LogBus.add("Lalu lintas SSH belum jalan (percobaan ke-$attempt), mencoba lagi…")
+                Thread.sleep(700)
+            }
+        }
+        if (aborted) throw IOException("Dibatalkan")
+        throw IOException(
+            "SSH login berhasil tapi lalu lintas tidak jalan: server menolak penerusan " +
+                "(direct-tcpip) atau akun/host tidak bisa keluar internet. Periksa masa aktif " +
+                "akun, host/port, dan payload/SNI."
+        )
     }
 
     private fun connectSsh(px: Proxy?, host: String, port: Int, timeoutMs: Int) {
@@ -107,7 +144,7 @@ class SshEngine(
         }
         front(
             "kex",
-            "diffie-hellman-group-exchange-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group14-sha256"
+            "diffie-hellman-group14-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group-exchange-sha256"
         )
         front("server_host_key", "rsa-sha2-512,rsa-sha2-256,ssh-rsa")
         front("cipher.s2c", "aes128-ctr,aes192-ctr,aes256-ctr,aes128-gcm@openssh.com,aes256-gcm@openssh.com")
@@ -132,15 +169,11 @@ class SshEngine(
 
     private fun onBanner(text: String) {
         if (text.isBlank()) return
-        // Log server SSH: satu kartu HTML berwarna di tab Log (salin = teks bersih).
-        // Popup/kartu Beranda memakai HTML yang sama, dirender rapi oleh HtmlText.
-        val trimmed = text.trim()
-        val isNew = VpnState.banner.value != trimmed
-        LogBus.addServer(trimmed)
-        VpnState.banner.value = trimmed
-        if (isNew && com.linvpn.app.data.Store.settings.value.showBanner) {
-            VpnState.bannerPopup.value = true
-        }
+        // Log: teks bersih tanpa HTML mentah. Popup/kartu: HTML asli agar warna server tampil.
+        val clean = Banner.clean(text)
+        if (clean.isNotBlank()) LogBus.add("Pesan server:\n$clean")
+        VpnState.banner.value = text.trim()
+        if (com.linvpn.app.data.Store.settings.value.showBanner) VpnState.bannerPopup.value = true
     }
 
     private fun friendly(e: JSchException): String {
@@ -190,11 +223,6 @@ class SshEngine(
         override fun promptKeyboardInteractive(
             destination: String?, name: String?, instruction: String?,
             prompt: Array<String>?, echo: BooleanArray?
-        ): Array<String>? {
-            // Sebagian server menaruh log/banner akunnya di instruction, bukan showMessage.
-            val info = listOfNotNull(name, instruction).joinToString("\n").trim()
-            if (info.isNotBlank() && !info.contains("password", true)) onMsg(info)
-            return prompt?.map { pass }?.toTypedArray()
-        }
+        ): Array<String>? = prompt?.map { pass }?.toTypedArray()
     }
 }
